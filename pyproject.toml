@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "govee-h601e"
+version = "0.1.0"
+description = "Local Bluetooth LE control of Govee H601E ceiling lights"
+readme = "README.md"
+# Only Python 3.14 is tested (the project's virtualenv). Older versions are not claimed.
+requires-python = ">=3.14"
+dependencies = [
+    "bleak>=3.0.2",
+    "pycryptodome>=4.2.0",
+]
+
+[project.scripts]
+govee-h601e = "govee_h601e.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["govee_h601e*"]
+
+[tool.setuptools.package-data]
+govee_h601e = ["data/*.json"]

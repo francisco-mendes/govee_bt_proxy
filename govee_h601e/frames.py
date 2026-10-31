@@ -1,7 +1,8 @@
-"""Typed commands to wire frames, and typed readers for replies. Pure: no Bluetooth, timing or sessions.
+"""Typed commands to wire frames, and typed readers for the lamp's answers. Pure: no Bluetooth, timing or sessions.
 
-Builders take validated values and return one sealed plaintext frame, or the frame list of a command.
-Encryption happens in the session layer.
+Builders take validated values and return one sealed plaintext frame, or the frame list of a command. Encryption
+happens in the session layer. Readers decode the answer to a read. Which of them a program may rely on is decided
+in programs.py and recorded in PROTOCOL.md.
 """
 
 import enum
@@ -10,7 +11,17 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from .protocol import ProType, Reply, frame
-from .values import KELVIN_MAX, EffectSpeed, Kelvin, Percent, Rgb, SceneCode, Segments, ZoneState
+from .values import (
+    DEFAULT_SPEED_BYTE,
+    KELVIN_MAX,
+    Kelvin,
+    Percent,
+    Rgb,
+    SceneCode,
+    Segments,
+    SpeedByte,
+    ZoneState,
+)
 
 
 class Command(enum.IntEnum):
@@ -38,8 +49,8 @@ class DiyEffect(enum.IntEnum):
     BREATHE = 0x0B
 
 
-class SpeedEffect(enum.Enum):
-    """Built-in ring effects that take a speed byte. Solid has no speed; see solid()."""
+class RingEffect(enum.Enum):
+    """Built-in ring effects that take a speed byte. Solid has no speed byte; see solid()."""
 
     BREATHE = "breathe"
     STROBE = "strobe"
@@ -49,35 +60,40 @@ class SpeedEffect(enum.Enum):
 
 @dataclass(frozen=True)
 class ZoneFlags:
-    """Payload of a ZONE command. The lamp reads the flags relative to its current zone state."""
+    """Payload of a ZONE command: three flags, sent as the bytes 0 or 1 in positional order.
 
-    a: int
-    b: int
-    c: int
+    The lamp applies them relative to the previous zone frame, so every zone change starts from ZONE_BASELINE.
+    What each triple lights from the baseline is recorded in PROTOCOL.md. No read reports the zone state.
+    """
+
+    flag0: bool
+    flag1: bool
+    flag2: bool
 
     def __post_init__(self) -> None:
-        for flag in (self.a, self.b, self.c):
-            if flag not in (0, 1):
-                raise ValueError(f"zone flag must be 0 or 1, got {flag!r}")
+        for name, value in (("flag0", self.flag0), ("flag1", self.flag1), ("flag2", self.flag2)):
+            if not isinstance(value, bool):
+                raise TypeError(f"zone {name} must be a bool, got {value!r}")
 
     def to_bytes(self) -> bytes:
-        return bytes((self.a, self.b, self.c))
+        return bytes((int(self.flag0), int(self.flag1), int(self.flag2)))
 
 
 # Flags are relative to the previous zone frame. A state is therefore always reached from ZONE_BASELINE.
-ZONE_BASELINE = ZoneFlags(1, 1, 1)
+ZONE_BASELINE = ZoneFlags(True, True, True)
 ZONE_FLAGS: Mapping[ZoneState, ZoneFlags] = MappingProxyType(
     {
-        ZoneState(center=True, ring=True): ZoneFlags(1, 1, 1),
-        ZoneState(center=True, ring=False): ZoneFlags(1, 0, 0),
-        ZoneState(center=False, ring=True): ZoneFlags(0, 0, 1),
+        ZoneState(center=True, ring=True): ZoneFlags(True, True, True),
+        ZoneState(center=True, ring=False): ZoneFlags(True, False, False),
+        ZoneState(center=False, ring=True): ZoneFlags(False, False, True),
     }
 )
 
 COLOR_TYPE = 0x01  # second payload byte of a color MODE command
 COLOR_PADDING = bytes(5)  # unused bytes between the color and the segment mask
 WHITE = Rgb(255, 255, 255)
-TEMPERATURE_MASK = bytes((0xFF, 0xFF, 0xFF))  # not the same mask as Segments.ALL
+# The mask a temperature frame carries when no segments are given: the whole lamp. Not Segments.ALL (FF 3F 00).
+WHOLE_LAMP_MASK = bytes((0xFF, 0xFF, 0xFF))
 KELVIN_STEP = 100
 SOLID_SPEED_BYTE = 0x32  # solid has no speed parameter; the lamp receives this fixed byte
 POWER_ON = b"\x01"
@@ -102,8 +118,14 @@ def brightness(percent: Percent) -> bytes:
 
 
 def color(rgb: Rgb, segments: Segments = Segments.ALL) -> bytes:
+    """Color on `segments`. Raises ValueError for the empty set of segments."""
     payload = bytes((SubMode.COLOR, COLOR_TYPE)) + rgb.to_bytes() + COLOR_PADDING + segments.mask_bytes()
     return frame(ProType.WRITE, Command.MODE, payload)
+
+
+def rounded_kelvin(kelvin: Kelvin) -> Kelvin:
+    """The temperature a temperature frame carries: `kelvin` rounded to KELVIN_STEP."""
+    return Kelvin(round(kelvin.value / KELVIN_STEP) * KELVIN_STEP)
 
 
 def _warm_rgb(kelvin: Kelvin) -> Rgb:
@@ -112,14 +134,15 @@ def _warm_rgb(kelvin: Kelvin) -> Rgb:
     return Rgb.from_hsv(_WARM_HUE, saturation, 1)
 
 
-def temperature(kelvin: Kelvin) -> bytes:
-    rounded = round(kelvin.value / KELVIN_STEP) * KELVIN_STEP
+def temperature(kelvin: Kelvin, segments: Segments | None = None) -> bytes:
+    """White at `kelvin` on `segments`. With no segments the mask is the whole lamp (WHOLE_LAMP_MASK)."""
+    mask = WHOLE_LAMP_MASK if segments is None else segments.mask_bytes()
     payload = (
         bytes((SubMode.COLOR, COLOR_TYPE))
         + WHITE.to_bytes()
-        + rounded.to_bytes(2, "big")
+        + rounded_kelvin(kelvin).value.to_bytes(2, "big")
         + _warm_rgb(kelvin).to_bytes()
-        + TEMPERATURE_MASK
+        + mask
     )
     return frame(ProType.WRITE, Command.MODE, payload)
 
@@ -139,19 +162,19 @@ def solid(rgb: Rgb) -> bytes:
     return _diy(DiyEffect.SOLID, bytes((SOLID_SPEED_BYTE, 1, 1)) + rgb.to_bytes())
 
 
-def _breathe(rgb: Rgb, speed: EffectSpeed) -> bytes:
+def _breathe(rgb: Rgb, speed: SpeedByte) -> bytes:
     return _diy(DiyEffect.BREATHE, bytes((speed.value, 4, 1, 1)) + rgb.to_bytes())
 
 
-def _strobe(rgb: Rgb, speed: EffectSpeed) -> bytes:
+def _strobe(rgb: Rgb, speed: SpeedByte) -> bytes:
     return _diy(DiyEffect.STROBE, bytes((speed.value, 1, 1, 1)) + rgb.to_bytes())
 
 
-def _chase(rgb: Rgb, speed: EffectSpeed) -> bytes:
+def _chase(rgb: Rgb, speed: SpeedByte) -> bytes:
     return _diy(DiyEffect.CHASE, bytes((speed.value, 1, 3, 1)) + rgb.to_bytes())
 
 
-def _gradient(rgb: Rgb, speed: EffectSpeed) -> bytes:
+def _gradient(rgb: Rgb, speed: SpeedByte) -> bytes:
     hue, saturation, value = rgb.to_hsv()
     other = Rgb.from_hsv(
         (hue + _GRADIENT_HUE_OFFSET) % 1,
@@ -161,18 +184,18 @@ def _gradient(rgb: Rgb, speed: EffectSpeed) -> bytes:
     return _diy(DiyEffect.GRADIENT, bytes((speed.value, 2)) + rgb.to_bytes() + other.to_bytes())
 
 
-_SPEED_BUILDERS: Mapping[SpeedEffect, Callable[[Rgb, EffectSpeed], bytes]] = MappingProxyType(
+_RING_EFFECT_BUILDERS: Mapping[RingEffect, Callable[[Rgb, SpeedByte], bytes]] = MappingProxyType(
     {
-        SpeedEffect.BREATHE: _breathe,
-        SpeedEffect.STROBE: _strobe,
-        SpeedEffect.CHASE: _chase,
-        SpeedEffect.GRADIENT: _gradient,
+        RingEffect.BREATHE: _breathe,
+        RingEffect.STROBE: _strobe,
+        RingEffect.CHASE: _chase,
+        RingEffect.GRADIENT: _gradient,
     }
 )
 
 
-def speed_effect(kind: SpeedEffect, rgb: Rgb, speed: EffectSpeed) -> bytes:
-    return _SPEED_BUILDERS[kind](rgb, speed)
+def ring_effect(kind: RingEffect, rgb: Rgb, speed: SpeedByte = DEFAULT_SPEED_BYTE) -> bytes:
+    return _RING_EFFECT_BUILDERS[kind](rgb, speed)
 
 
 def zone_flags_frame(flags: ZoneFlags) -> bytes:
@@ -206,22 +229,55 @@ def scene_select(code: SceneCode) -> bytes:
     return frame(ProType.WRITE, Command.MODE, bytes((SubMode.SCENE, code.value & 0xFF, code.value >> 8, 0, 0)))
 
 
-def _read_byte(reply: Reply, cmd: Command) -> int:
+def _expect_read(reply: Reply, cmd: Command) -> None:
     if reply.pro is not ProType.READ or reply.cmd != cmd:
         raise ValueError(f"expected a reply to a read of 0x{cmd:02x}, got {reply.pro.name} 0x{reply.cmd:02x}")
-    return reply.payload[0]
 
 
 def power_state(reply: Reply) -> bool:
-    value = _read_byte(reply, Command.POWER)
+    _expect_read(reply, Command.POWER)
+    value = reply.payload[0]
     if value not in (0, 1):
         raise ValueError(f"power state must be 0 or 1, got {value}")
     return value == 1
 
 
 def brightness_of(reply: Reply) -> Percent:
-    return Percent(_read_byte(reply, Command.BRIGHTNESS))
+    _expect_read(reply, Command.BRIGHTNESS)
+    return Percent(reply.payload[0])
 
 
-def mode_of(reply: Reply) -> SubMode:
-    return SubMode(_read_byte(reply, Command.MODE))
+@dataclass(frozen=True)
+class ColorMode:
+    """The lamp reports color submode. `kelvin` is None when the reply's temperature field is zero.
+
+    Observed on L2: a zero field after ALL and RING colors, the kelvin of the last temperature frame after a
+    temperature. The reply carries no RGB, so it cannot tell one color from another.
+    """
+
+    kelvin: Kelvin | None
+
+
+@dataclass(frozen=True)
+class SceneMode:
+    """The lamp reports scene submode with the code of the scene it last selected (observed on L2)."""
+
+    code: SceneCode
+
+
+ModeState = ColorMode | SceneMode
+
+
+def mode_state(reply: Reply) -> ModeState:
+    """Decode a MODE read. Layouts: `15 hi lo` color (big-endian kelvin field), `04 lo hi` scene (little-endian code).
+
+    Raises ValueError for any other submode or a field the lamp could not carry.
+    """
+    _expect_read(reply, Command.MODE)
+    submode = reply.payload[0]
+    if submode == SubMode.COLOR:
+        field = int.from_bytes(reply.payload[1:3], "big")
+        return ColorMode(None if field == 0 else Kelvin(field))
+    if submode == SubMode.SCENE:
+        return SceneMode(SceneCode(int.from_bytes(reply.payload[1:3], "little")))
+    raise ValueError(f"unknown mode submode 0x{submode:02x}")

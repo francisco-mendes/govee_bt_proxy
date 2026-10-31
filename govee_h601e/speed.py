@@ -6,9 +6,9 @@ one value per speed level (slow, default, fast) for each adjustable field.
 
 from dataclasses import dataclass
 
-from .values import SpeedLevel
+from .values import SpeedLevel, in_range
 
-LAYOUT = 0x0A  # first byte of the V5 blobs that speed can be applied to
+V5_LAYOUT = 0x0A  # first byte of the V5 blobs that speed can be applied to
 LEVEL_COUNT = len(SpeedLevel)
 Levels = tuple[int, int, int]
 
@@ -34,11 +34,14 @@ class PageSpeed:
     brightness: tuple[Levels | None, ...]  # one entry per brightness effect of the page, in order
 
     def __post_init__(self) -> None:
+        in_range("page index", self.page, 0, 255)
         for levels in (self.color, self.move_in, self.move_all, *self.brightness):
             if levels is None:
                 continue
-            if len(levels) != LEVEL_COUNT or not all(0 <= value <= 255 for value in levels):
+            if len(levels) != LEVEL_COUNT:
                 raise ValueError(f"page {self.page}: speed values must be {LEVEL_COUNT} bytes, got {levels!r}")
+            for value in levels:
+                in_range(f"page {self.page} speed value", value, 0, 255)
 
 
 @dataclass(frozen=True)
@@ -48,8 +51,8 @@ class SpeedConfig:
 
 def apply_speed(blob: bytes, config: SpeedConfig, level: SpeedLevel) -> bytes:
     """Return `blob` with the speed fields set for `level`. Raises ValueError for any other layout."""
-    if blob[0] != LAYOUT:
-        raise ValueError(f"speed is only implemented for layout 0x{LAYOUT:02x}, got 0x{blob[0]:02x}")
+    if blob[0] != V5_LAYOUT:
+        raise ValueError(f"speed is only implemented for layout 0x{V5_LAYOUT:02x}, got 0x{blob[0]:02x}")
     out = bytearray(blob)
     pos = _PAGES_START
     for index in range(out[1]):

@@ -1,28 +1,46 @@
-"""Commands as programs: what to do with a Session. A Program is an async function of a Session.
+"""Commands as programs: what to send to a Session, in what order, with what pauses, and what the lamp must read back.
 
-A program chooses frames and the pauses between them, and states its own pacing with named constants.
-It builds no protocol bytes itself. Every program ends with a request on its final frame, so a program
-that returns normally has had its final command echoed by the lamp; otherwise it raises NoReplyError.
+A program chooses frames and states its own pacing with named constants. It builds no protocol bytes itself.
+
+Confirmation. Every program ends with one read (proType 0xAA) of the state its frames set. The program returns
+normally only if the lamp answered that read and the answer satisfies the program's check. No program sends a
+read before its last frame, and the heartbeat is never awaited, so an earlier frame cannot answer the confirming
+read. Each check proves only what its reply layout shows (see the constructors below and PROTOCOL.md,
+"Confirmation"). A check that the state already matched before the frames were sent cannot fail if the frames
+were dropped; the tests name those cases.
 """
 
 import asyncio
 import math
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
 
+from .errors import NotConfirmedError
 from .frames import (
+    Command,
+    ColorMode,
+    ModeState,
+    RingEffect,
+    SceneMode,
     brightness,
+    brightness_of,
     color,
+    mode_state,
     power,
+    power_state,
+    read,
+    ring_effect,
+    rounded_kelvin,
     solid,
-    speed_effect,
     temperature,
     zone_baseline,
     zone_flag_frames,
 )
-from .frames import SpeedEffect
-from .scenes import Scene, scene_frames
+from .protocol import Reply
+from .scenes import Scene, SceneFrames, scene_frames
 from .session import Session
-from .values import EffectSpeed, Kelvin, Percent, Rgb, Seconds, Segments, SpeedLevel, ZoneState
+from .values import Kelvin, Percent, Rgb, Seconds, Segments, SpeedByte, SpeedLevel, ZoneState
 
 Program = Callable[[Session], Awaitable[None]]
 
@@ -33,6 +51,8 @@ BASELINE_SETTLE = 0.3  # after the zone baseline, before the first upload packet
 UPLOAD_GAP = 0.05  # after each upload packet
 SELECT_SETTLE = 0.3  # after the last upload packet, before the select frame
 
+# Gap between the frames of an ordinary command, and before its confirming read. Not verified on lamps.
+FRAME_GAP = 0.15
 ANIM_FRAME_GAP = 0.035  # about 28 frames per second
 ANIM_LOOP_GAP = 0.02
 
@@ -40,76 +60,186 @@ _BLACK = Rgb(0, 0, 0)
 _BREATHE_FLOOR = 0.03
 _CHASE_LEVELS = (1, 0.5, 0.2, 0.05, 0.02, 0.02)
 _RING_SEGMENTS = 6
+_COLOR_CHECKED_MASKS = (Segments.ALL, Segments.RING)
+
+T = Any  # the decoded type of a check; a check's `accept` narrows it
 
 
-async def send_confirmed(session: Session, frames: Sequence[bytes]) -> None:
-    """Send all frames, and request the last one so that its echo is awaited."""
-    *head, last = frames
-    await session.send_all(head)
-    await session.request(last)
+@dataclass(frozen=True)
+class Readback:
+    """Read `cmd` after the frames. The decoded answer must satisfy `accept`, or the program raises NotConfirmedError."""
+
+    what: str
+    cmd: Command
+    decode: Callable[[Reply], T]
+    accept: Callable[[T], bool]
 
 
-def static(frames: Sequence[bytes]) -> Program:
+@dataclass(frozen=True)
+class Answer:
+    """Read `cmd` after the frames. The reply must decode; its value is not compared."""
+
+    what: str
+    cmd: Command
+    decode: Callable[[Reply], object]
+
+
+Check = Readback | Answer
+
+
+async def confirm(session: Session, check: Check) -> None:
+    """Send the confirming read and judge the answer. A reply that does not decode is a NotConfirmedError too."""
+    reply = await session.request(read(check.cmd))
+    try:
+        actual = check.decode(reply)
+    except ValueError as exc:
+        raise NotConfirmedError(f"{check.what}: unreadable reply {reply.payload[:3].hex()} ({exc})") from exc
+    if isinstance(check, Readback) and not check.accept(actual):
+        raise NotConfirmedError(f"{check.what}: the lamp reports {actual}")
+
+
+def power_check(on: bool) -> Readback:
+    """Power state. Proves the power frame took effect when the lamp was in the other state."""
+    return Readback(f"power {'on' if on else 'off'}", Command.POWER, power_state, lambda state: state == on)
+
+
+def brightness_check(percent: Percent) -> Readback:
+    """Brightness. Proves the brightness frame took effect when the lamp was at another value."""
+    return Readback(
+        f"brightness {percent.value}%", Command.BRIGHTNESS, brightness_of, lambda value: value == percent
+    )
+
+
+def color_check(segments: Segments) -> Readback:
+    """Color mode with a zero temperature field: the mode after an ALL or RING color (observed on L2).
+
+    It proves the lamp is in color mode, not temperature or scene mode. It does not prove the color: one color
+    reads the same as another. Other masks were not observed, so they are checked with color_submode_check.
+    """
+    if segments not in _COLOR_CHECKED_MASKS:
+        return color_submode_check()
+    return Readback(
+        "color",
+        Command.MODE,
+        mode_state,
+        lambda mode: isinstance(mode, ColorMode) and mode.kelvin is None,
+    )
+
+
+def color_submode_check() -> Readback:
+    """Color submode with any temperature field. Proves only the submode: temperature frames also report it.
+
+    Used for animations (their frames take segment masks that were not observed) and for the two-frame sequences,
+    whose reply after the mixed sequence has not been probed.
+    """
+    return Readback("color mode", Command.MODE, mode_state, lambda mode: isinstance(mode, ColorMode))
+
+
+def temperature_check(kelvin: Kelvin) -> Readback:
+    """Color mode with the exact kelvin sent (after rounding to the step). Proves that temperature, not color."""
+    expected = ColorMode(rounded_kelvin(kelvin))
+    return Readback(
+        f"temperature {expected.kelvin.value} K",  # type: ignore[union-attr]
+        Command.MODE,
+        mode_state,
+        lambda mode: mode == expected,
+    )
+
+
+def scene_check(scene: Scene) -> Readback:
+    """Scene mode with the scene's code. Proves the scene named by its code was selected, not another scene."""
+    expected = SceneMode(scene.code)
+    return Readback(f"scene {scene.label}", Command.MODE, mode_state, lambda mode: mode == expected)
+
+
+def power_answer() -> Answer:
+    """Power read answered, value not compared. For commands with no reading of their own (DIY effects, raw zones)."""
+    return Answer("power (answer only)", Command.POWER, power_state)
+
+
+def static(frames: Sequence[bytes], check: Check) -> Program:
+    """Send `frames` with FRAME_GAP after each, then confirm."""
     sent = tuple(frames)
 
     async def program(session: Session) -> None:
-        await send_confirmed(session, sent)
+        await session.send_all(sent, FRAME_GAP)
+        await confirm(session, check)
 
     return program
 
 
-def powered(frames: Sequence[bytes]) -> Program:
-    """Power on, let the lamp settle, then send `frames`."""
+async def _power_on(session: Session) -> None:
+    await session.send_all([power(True)], POWER_SETTLE)
+
+
+def powered(frames: Sequence[bytes], check: Check) -> Program:
+    """Power on, let the lamp settle, send `frames` with FRAME_GAP after each, then confirm."""
     sent = tuple(frames)
 
     async def program(session: Session) -> None:
-        await session.send_all([power(True)], gap=POWER_SETTLE)
-        await send_confirmed(session, sent)
+        await _power_on(session)
+        await session.send_all(sent, FRAME_GAP)
+        await confirm(session, check)
 
     return program
 
 
 def power_program(on: bool) -> Program:
-    return static([power(on)])
+    return static([power(on)], power_check(on))
 
 
 def brightness_program(percent: Percent) -> Program:
-    return static([brightness(percent)])
+    return static([brightness(percent)], brightness_check(percent))
 
 
 def temperature_program(kelvin: Kelvin) -> Program:
-    return static([temperature(kelvin)])
+    return static([temperature(kelvin)], temperature_check(kelvin))
 
 
 def color_program(rgb: Rgb, segments: Segments = Segments.ALL) -> Program:
-    return static([color(rgb, segments)])
+    return static([color(rgb, segments)], color_check(segments))
+
+
+def center_temperature_then_ring_color_program(kelvin: Kelvin, rgb: Rgb) -> Program:
+    """Two frames verified on L2: center temperature, then ring color. The reply after them is unprobed."""
+    return static([temperature(kelvin, Segments.CENTER), color(rgb, Segments.RING)], color_submode_check())
+
+
+def ring_temperature_then_center_color_program(kelvin: Kelvin, rgb: Rgb) -> Program:
+    """Two frames verified on L2: ring temperature, then center color. The reply after them is unprobed."""
+    return static([temperature(kelvin, Segments.RING), color(rgb, Segments.CENTER)], color_submode_check())
 
 
 def solid_program(rgb: Rgb) -> Program:
-    return static([solid(rgb)])
+    return static([solid(rgb)], power_answer())
 
 
-def speed_effect_program(kind: SpeedEffect, rgb: Rgb, speed: EffectSpeed) -> Program:
-    return static([speed_effect(kind, rgb, speed)])
+def ring_effect_program(kind: RingEffect, rgb: Rgb, speed: SpeedByte) -> Program:
+    return static([ring_effect(kind, rgb, speed)], power_answer())
 
 
 def zone_program(state: ZoneState) -> Program:
-    """Set the center and ring zones. Both off is a power-off; otherwise power on, settle, then the flags."""
+    """Set the center and ring zones. Both off is a power-off; otherwise power on, settle, then the flags.
+
+    Only the power-on frame is confirmed. Zone flags have no reading, so a lamp that drops them still passes.
+    """
     if not state.center and not state.ring:
         return power_program(False)
-    return powered(zone_flag_frames(state))
+    return powered(zone_flag_frames(state), power_check(True))
 
 
 def scene_program(scene: Scene, speed: SpeedLevel | None = None) -> Program:
-    """Play a scene. The frames are built here, so an unsupported scene is refused before any connect."""
-    frames = scene_frames(scene, speed)
+    """Play a scene and confirm the scene code the lamp reports. Frames are built here, so an unsupported scene
+    is refused before any connect."""
+    frames: SceneFrames = scene_frames(scene, speed)
 
     async def program(session: Session) -> None:
-        await session.send_all([power(True)], gap=POWER_SETTLE)
-        await session.send_all([zone_baseline()], gap=BASELINE_SETTLE)
-        await session.send_all(frames.packets, gap=UPLOAD_GAP)
-        await session.pause(SELECT_SETTLE)
-        await session.request(frames.select)
+        await _power_on(session)
+        await session.send_all([zone_baseline()], BASELINE_SETTLE)
+        await session.send_all(frames.packets, UPLOAD_GAP)
+        await asyncio.sleep(SELECT_SETTLE)  # verified: the pause falls before the select frame, not after it
+        await session.send_all([frames.select], FRAME_GAP)
+        await confirm(session, scene_check(scene))
 
     return program
 
@@ -138,21 +268,18 @@ def rainbow_frames(elapsed: float, period: float) -> list[bytes]:
 
 
 def _animate(tick: Callable[[float], list[bytes]], duration: Seconds) -> Program:
-    """Stream ring frames for `duration`. Only the last frame is echo-checked."""
+    """Stream ring frames for `duration`, then confirm the color submode. Frames are not awaited one by one."""
 
     async def program(session: Session) -> None:
-        dark_center = color(_BLACK, Segments.CENTER)
-        await session.send(dark_center)  # the center panel stays dark while the ring animates
-        last = dark_center
+        await session.send(color(_BLACK, Segments.CENTER))  # the center panel stays dark while the ring animates
         loop = asyncio.get_running_loop()
         start = loop.time()
         while (elapsed := loop.time() - start) < duration.value:
             for frame in tick(elapsed):
                 await session.send(frame)
-                last = frame
-                await session.pause(ANIM_FRAME_GAP)
-            await session.pause(ANIM_LOOP_GAP)
-        await session.request(last)
+                await asyncio.sleep(ANIM_FRAME_GAP)
+            await asyncio.sleep(ANIM_LOOP_GAP)
+        await confirm(session, color_submode_check())
 
     return program
 
@@ -167,3 +294,4 @@ def chase_program(rgb: Rgb, duration: Seconds, period: Seconds) -> Program:
 
 def rainbow_program(duration: Seconds, period: Seconds) -> Program:
     return _animate(lambda elapsed: rainbow_frames(elapsed, period.value), duration)
+

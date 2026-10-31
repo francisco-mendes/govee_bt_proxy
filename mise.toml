@@ -1,0 +1,21 @@
+[settings]
+experimental = true # required by [deps]
+
+[tools]
+python = "3.14"
+uv = "latest"
+
+[env]
+_.python.venv = { path = ".venv", create = true }
+
+# `uv sync` from pyproject.toml + uv.lock; reruns when either changes, also before `mise run` / `mise exec`.
+[deps.uv]
+auto = true
+
+[tasks.bootstrap]
+description = "Install tools and project dependencies (run by `mise bootstrap`)"
+run = "mise deps install"
+
+[tasks.test]
+description = "Offline test suite"
+run = "python -m unittest discover -s tests"

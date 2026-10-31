@@ -1,0 +1,46 @@
+/log{
+	"name": "Govee-BLE",
+	"image": "ghcr.io/bare-devcontainer/debian:trixie",
+	// Bluetooth goes through the host's BlueZ over the system D-Bus; the container needs no adapter of its own.
+	"runArgs": ["--volume=/run/dbus/system_bus_socket:/run/dbus/system_bus_socket"],
+	"features": {
+		"ghcr.io/devcontainers/features/common-utils:2": {
+			"installZsh": "true",
+			"configureZshAsDefaultShell": "true",
+			"installOhMyZsh": "false",
+			"upgradePackages": "true"
+		},
+		"ghcr.io/rio/features/chezmoi:1": {},
+	},
+	"customizations": {
+		"vscode": {
+			"extensions": [
+				// Mise extensions
+				"hverlin.mise-vscode",
+				// Python extensions
+				"ms-python.vscode-pylance",
+				"ms-python.python",
+				"ms-python.debugpy",
+				"ms-python.vscode-python-envs",
+				// Other extensions
+				"tamasfe.even-better-toml"
+			]
+		}
+	},
+	"mounts": [
+		{
+			// Lamp names -> addresses (see README); kept out of git.
+			"type": "bind",
+			"source": "${localWorkspaceFolder}/.devcontainer/lights.toml",
+			"target": "/home/dev/.config/govee-h601e/lights.toml"
+		},
+		{
+			"type": "volume",
+			"source": "govee-omp",
+			"target": "/home/dev/.omp/agent/"
+		}
+	],
+	"shutdownAction": "none",
+	"onCreateCommand": "sudo chown \"$(id -u):$(id -g)\" \"$HOME/.omp\" \"$HOME/.omp/agent\"",
+	"postStartCommand": "chezmoi init git@github.com:francisco-mendes/dotfiles.git --apply && mise trust && mise bootstrap"
+}

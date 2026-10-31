@@ -8,7 +8,6 @@ import subprocess
 import sys
 import unittest
 
-
 import support
 
 PACKAGE = support.ROOT / "govee_h601e"
@@ -18,21 +17,25 @@ LAYER = {
     "errors": 0,
     "values": 0,
     "protocol": 1,
+    "config": 1,
+    "speed": 1,
     "frames": 2,
-    "speed": 2,
+    "session": 2,
+    "arguments": 2,
     "scenes": 3,
-    "session": 4,
-    "programs": 5,
-    "runner": 6,
+    "connector": 3,
+    "programs": 4,
+    "runner": 5,
+    "console": 6,
     "cli": 7,
-    "diag": 8,
+    "diag": 7,
 }
-PURE_LAYERS = ("errors", "values", "protocol", "frames", "speed", "scenes")
-THIRD_PARTY_OWNERS = {"bleak": "session", "Crypto": "protocol"}
-# Only these modules may touch the wire format. Programs, runner, CLI and diagnostics compose frames.
-WIRE_CONSUMERS = {"protocol", "frames", "scenes", "session"}
-# Modules that deal with the command line or output must never wait on the transport themselves.
-NO_TIMING_MODULES = ("cli", "diag", "runner")
+PURE_LAYERS = ("errors", "values", "protocol", "frames", "speed", "scenes", "config", "arguments")
+THIRD_PARTY_OWNERS = {"bleak": {"session", "connector"}, "Crypto": {"protocol"}}
+# Only these modules may import the protocol module. Programs use its typed Reply, never its bytes.
+PROTOCOL_IMPORTERS = {"frames", "scenes", "session", "programs"}
+# Only these modules may wait on time. Everything else is pure, or only reports.
+TIMING_OWNERS = {"session", "programs", "diag"}
 
 
 def _tree(module: str) -> ast.Module:
@@ -87,25 +90,62 @@ class Layering(unittest.TestCase):
         internal, _ = imports_of("session")
         self.assertLessEqual(internal, {"errors", "protocol"})
 
+    def test_connector_depends_only_on_frames_and_session(self) -> None:
+        internal, _ = imports_of("connector")
+        self.assertLessEqual(internal, {"frames", "session"})
+
     def test_only_wire_layers_import_the_protocol(self) -> None:
         for module in LAYER:
             if module == "protocol":
                 continue
             internal, _ = imports_of(module)
-            self.assertEqual("protocol" in internal, module in WIRE_CONSUMERS, module)
+            self.assertEqual("protocol" in internal, module in PROTOCOL_IMPORTERS, module)
 
-    def test_user_facing_layers_do_not_import_the_session_directly(self) -> None:
-        internal, _ = imports_of("cli")
-        self.assertNotIn("session", internal)
+    def test_user_facing_layers_do_not_import_the_session_or_connector(self) -> None:
+        for module in ("cli", "arguments"):
+            internal, _ = imports_of(module)
+            self.assertFalse(internal & {"session", "connector"}, module)
+
+    def test_diagnostics_do_not_import_the_control_cli(self) -> None:
+        internal, _ = imports_of("diag")
+        self.assertNotIn("cli", internal)
+
+    def test_config_and_arguments_do_not_reach_the_wire_or_bleak_transitively(self) -> None:
+        forbidden = {"session", "connector", "programs", "runner", "protocol", "frames", "scenes", "speed"}
+        for root in ("config", "arguments"):
+            with self.subTest(root=root):
+                self.assertFalse(self._closure(root) & forbidden)
+
+    def test_programs_take_only_the_reply_type_from_protocol(self) -> None:
+        self.assertEqual(self._names_imported_from("programs", "protocol"), {"Reply"})
+
+    def _closure(self, root: str) -> set[str]:
+        seen: set[str] = set()
+        todo = [root]
+        while todo:
+            module = todo.pop()
+            if module not in seen:
+                seen.add(module)
+                internal, _ = imports_of(module)
+                todo.extend(internal)
+        seen.discard(root)
+        return seen
+
+    def _names_imported_from(self, module: str, source: str) -> set[str]:
+        names: set[str] = set()
+        for node in ast.walk(_tree(module)):
+            if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == source:
+                names.update(alias.name for alias in node.names)
+        return names
 
 
 class ThirdParty(unittest.TestCase):
-    def test_third_party_imports_are_confined_to_their_owner(self) -> None:
+    def test_third_party_imports_are_confined_to_their_owners(self) -> None:
         stdlib = set(sys.stdlib_module_names)
         for module in LAYER:
             _, external = imports_of(module)
             third_party = external - stdlib
-            allowed = {name for name, owner in THIRD_PARTY_OWNERS.items() if owner == module}
+            allowed = {name for name, owners in THIRD_PARTY_OWNERS.items() if module in owners}
             self.assertLessEqual(third_party, allowed, f"{module} imports {third_party - allowed}")
 
     def test_pure_layers_do_not_load_bleak_at_runtime(self) -> None:
@@ -116,8 +156,10 @@ class ThirdParty(unittest.TestCase):
 
 
 class Purity(unittest.TestCase):
-    def test_no_timing_calls_outside_the_transport_and_programs(self) -> None:
-        for module in NO_TIMING_MODULES:
+    def test_only_the_timing_owners_wait_on_time(self) -> None:
+        for module in LAYER:
+            if module in TIMING_OWNERS:
+                continue
             self.assertEqual(_calls_named(module, "sleep"), [], module)
 
     def test_no_module_level_mutable_literals(self) -> None:
@@ -139,7 +181,7 @@ class Purity(unittest.TestCase):
                         self.fail(f"{module}: module-level lock at line {node.lineno}")
 
     def test_protocol_names_carry_no_domain_words(self) -> None:
-        domain = ("scene", "zone", "color", "color", "brightness", "power", "segment")
+        domain = ("scene", "zone", "color", "brightness", "power", "segment")
         names: set[str] = set()
         for node in ast.walk(_tree("protocol")):
             if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
