@@ -91,6 +91,11 @@ The DIY payload carries the speed byte of each effect. Solid has no speed parame
 fixed byte `0x32` (`SOLID_SPEED_BYTE`). **Unverified:** that the effects render as described, and that the speed
 byte has the meaning the sources give.
 
+**Observed on L2** (by eye, 5 identical cycles of whole-lamp green, `fx breathe` blue, whole-lamp red): the ring
+showed no blue and no breathing. The lamp only toggled between green and red. The frames are sent and the lamp
+answers a power read, so the effects are acknowledged but not rendered. Only `breathe` was tried in this run;
+earlier runs found the same for the other DIY effects (not re-observed since the refactor).
+
 ## Reads (proType `0xAA`)
 
 | cmd | Answer | Used by |
@@ -137,10 +142,13 @@ The library's `sceneType` decides the upload. The upload is the bytes that follo
 | sceneType | Layout byte | Upload | Status |
 | --- | --- | --- | --- |
 | 6 (V5) | `0x0A` (19 scenes) | the whole blob, unchanged | **verified** on lamps, with the sequence below |
-| 2 (RGBIC) | `01`..`05` (48 scenes) | header `02`, then the whole blob | **unverified**. One scene of this type was sent once in an earlier run and its rendering was not confirmed |
-| 5 | `0x50` (9 scenes) | none known | refused with `SceneError` |
+| 2 (RGBIC) | `01`..`05` (48 scenes) | header `02`, then the whole blob | **verified** by eye for Thunderstorm (layout `05`, L3) only; the other scenes of this type were not looked at |
+| 5 | `0x50` (9 scenes) | command byte `58`, then the blob without its layout byte | **verified** by eye for Forest (L3, L4), Christmas Bell B, Stacking, Spin and Refresh; Windmill, Day and Night, Light and Mysterious were sent but not yet confirmed by eye. No speed |
 
 The select frame is `33 05 04 <code lo> <code hi> 00 00`.
+
+A select frame alone replays the blob the lamp received last: L1, sent only the select frame for Forest, played the
+Aurora it had been given earlier. So a select frame without its upload is not a scene send.
 
 ### Verified scene sequence and pauses
 
@@ -191,11 +199,20 @@ The code's table, `frames.ZONE_FLAGS`:
 
 **Verified on L2**, from a dark lamp: `1,1,1` lights the ring but not the center.
 
+**Observed on L2** (by eye, 5 identical cycles per run): going from center only to ring only shows both zones lit
+for about a second before the ring-only state appears. Center only from an all-on state and "both" show no such
+step. The pause between the baseline and the flags frame (0.6 s, 0.15 s, 0.05 s, 0 s) was varied: 0.05 s looked
+shorter, and with no pause the phase remained. The flags frame `0,0,1` sent alone from center only, with no
+baseline, left the ring off. So the baseline is required, and no known frame sequence avoids the intermediate
+state. It is accepted as lamp behavior and left open: other flag triples were not tried.
+
+**Observed on L1, L3, L4** (by eye, one cycle per lamp, run twice): green, center only, ring only, both, red looked
+the same as on L2 on every lamp, including the intermediate "both" before ring only. So the table holds on all four
+lamps, and `1,1,1` sent after the baseline lit both zones.
+
 **Unverified:**
 
-- the both-on entry `1,1,1` as sent from the baseline. It is the code's entry, and is not settled by any observation;
 - the other five flag triples, and `0,0,0`;
-- whether the table holds on the other three lamps (only L2 was checked, once);
 - the zone behavior while a scene is playing.
 
 **No zone state can be read back.** The zone read `36` returns all zeros on every observation, and the MODE reply
@@ -209,6 +226,7 @@ Round T shows the zone states for a person to compare.
 | Scene sequence | see "Verified scene sequence and pauses" | steps 1 to 4 **verified** |
 | Frame gap for ordinary multi-frame commands (`FRAME_GAP`), also before a confirming read | 0.15 s | **unverified** |
 | Zone: pause after power on (`POWER_SETTLE`, same constant as the scene) | 0.3 s | **unverified** as necessary; only the scene path was probed at this pacing |
+| Zone: baseline to flags (no pause) | 0 s | the intermediate "both" state remains; see "Zones" |
 | Heartbeat: read `36` after 4 s without a write (`heartbeat_interval`) | 4 s | **unverified**; the lamp's idle timeout is not measured |
 | Animation frame gap, loop gap (`ANIM_FRAME_GAP`, `ANIM_LOOP_GAP`) | 0.035 s, 0.02 s | **unverified** |
 | Request timeout (`request_timeout`) | 2 s | **unverified** |
@@ -250,6 +268,32 @@ request with the same key waits out the window before it registers, so a reply t
 dropped. A reply that arrives after the window is taken by the next request with that key, because the two
 cannot be told apart.
 
+## Research notes (read from sources)
+
+From the decompiled Govee Home 7.2.30 (`jadx720/`), the public projects steinseifers/ha-govee-h601e-ble,
+Beshelmek/govee_ble_lights and wez/govee2mqtt, and egold555/Govee-Reverse-Engineering issue 11. Every item is
+**unverified** on a lamp unless it says it was tried. The app calls this family H601EF (goodsType 311).
+
+- **Scene select frame.** `33 05 04 <code lo> <code hi>` is stated by two other projects. One commenter reports it
+  as unreliable for codes above 0xFF; codes 13821 and 13822 work on these lamps.
+- **Layout `0x50` (sceneType 5).** `CommonDiyParseConfig.getSceneControl` sends first byte 80 to
+  `MultiDiyFixedDeviceController`, command byte `0x58`, which drops the layout byte and adds no prefix. Tried on
+  lamps: A3 upload of `58` plus the blob without its first byte, then the select frame, shows Forest. This is the
+  sender in "Scenes". The MTU prefix the app may add was not needed.
+- **Type-2 scene speed.** `SceneSpeedM.g` rewrites one speed byte per effect block (color `[1]`, area move `[2]`,
+  in-area move `[2]`, brightness `[3]`) from per-page arrays in the scene's speed config JSON, indexed by speed
+  level. Only for sceneType 2 and 4. The `ParamsV2` header layout was not fully read.
+- **Command `0x36`.** The app's one use on the H601EF path ("close center" in night mode) sends two-byte payloads,
+  inferred as `33 36 01 01` then `33 36 00 00`. Which byte is the center is not stated. Our three-flag form with the
+  baseline may be another form of the same command.
+- **DIY ring effects (`33 50`).** The 7.2.30 app has no such frame: its DIY frames use commands 3, 4, 9 and `0x57`,
+  and the `KmpSubEffect*` classes the payload comments cite do not exist in that tree. The only source for `33 50` is
+  steinseifers, who cite app 7.3.15 and report no visible change on their units. That agrees with what was observed
+  here.
+- **Ring color through a segment mask.** The app's night-mode color path sends command `0x05`, sub-mode `0x15`, with
+  a seven-flag mask (six ring segments on, center off). Consistent with the `RING` mask above; bit packing not read.
+- **Scene data license.** No Govee terms covering reuse of the scene library were found.
+
 ## Physical layout
 
 Top view, as the project's notes use it: `L4 L3 / L1 L2`. The package holds no layout and no addresses: lamp
@@ -265,13 +309,13 @@ checks this from the syntax trees, along with the confinement of third-party imp
 | Layer | Modules | Holds |
 | --- | --- | --- |
 | 0 | `errors`, `values` | exception types; validated values |
-| 1 | `protocol`, `config`, `speed` | frame layout, checksum, AES/RC4, handshake, multi-packet framing; the lamp file; speed config |
-| 2 | `frames`, `session`, `arguments` | typed commands to frames and reply readers; correlation, handshake and heartbeat on a connected transport; argparse types |
+| 1 | `protocol`, `config`, `speed`, `wire` | frame layout, checksum, AES/RC4, handshake, multi-packet framing; the lamp file and socket path; speed config; the socket messages |
+| 2 | `frames`, `session`, `arguments`, `client` | typed commands to frames and reply readers; correlation, handshake and heartbeat on a connected transport; argparse types; the CLI's side of the server socket |
 | 3 | `scenes`, `connector` | library model and loading; connect, disconnect, the connect lock and discovery |
-| 4 | `programs` | command sequences, read-back and pacing |
-| 5 | `runner` | one program on several lamps; one result per lamp; the failure text |
+| 4 | `programs`, `pool` | command sequences, read-back and pacing; lamp sessions that stay open between commands |
+| 5 | `runner`, `commands` | one program on several lamps; one result per lamp; the failure text; the argument parser and the command it builds |
 | 6 | `console` | per-lamp output, logging and discovery naming |
-| 7 | `cli`, `diag` | the control CLI; hardware diagnostics |
+| 7 | `cli`, `diag`, `server` | the control CLI; hardware diagnostics; the lamp server |
 
 Only `session` and `connector` import bleak. Only `protocol` imports Crypto. `programs` imports from `protocol`
 only the reply type. `config` and `arguments` reach neither the wire layers nor bleak, directly or transitively.

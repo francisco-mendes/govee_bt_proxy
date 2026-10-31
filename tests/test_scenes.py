@@ -11,21 +11,11 @@ import support  # noqa: F401
 from golden_data import GOLDEN
 from govee_h601e import scenes
 from govee_h601e.errors import SceneError
+from govee_h601e.protocol import multi_packets
 from govee_h601e.scenes import Scene, SceneCode, SceneType, bundled_library, find, parse_library, read_library
 from govee_h601e.speed import PageSpeed, apply_speed
 from govee_h601e.values import SpeedLevel
 
-REFUSED_LABELS = {
-    "Forest",
-    "Christmas Bell B",
-    "Stacking",
-    "Spin",
-    "Refresh",
-    "Windmill",
-    "Day and Night",
-    "Light",
-    "Mysterious",
-}
 SPEED_LABELS = {"Wave", "Cherry blossoms", "Fall", "Karst Cave", "Ghost", "Starry Sky", "Mars"}
 
 
@@ -46,26 +36,20 @@ class WholeLibrary(unittest.TestCase):
         self.assertEqual(len(library), 76)
         self.assertEqual(len({s.label.lower() for s in library}), 76)
 
-    def test_sendable_and_refused_scenes_are_pinned(self) -> None:
-        refused = set()
+    def test_every_scene_in_the_library_has_a_sender(self) -> None:
         for scene in bundled_library():
-            try:
-                scenes.scene_frames(scene)
-            except SceneError:
-                refused.add(scene.label)
-        self.assertEqual(refused, REFUSED_LABELS)
-
-    def test_refused_scenes_are_the_type_five_scenes(self) -> None:
-        type_five = {s.label for s in bundled_library() if s.scene_type is SceneType.DIY_BLOB}
-        self.assertEqual(type_five, REFUSED_LABELS)
-
-    def test_every_sendable_scene_frames_are_well_formed(self) -> None:
-        for scene in bundled_library():
-            if scene.label in REFUSED_LABELS:
-                continue
             sent = scenes.scene_frames(scene)
             self.assertTrue(all(len(p) == 20 for p in (*sent.packets, sent.select)), scene.label)
             self.assertEqual(sent.select[:3], bytes([0x33, 0x05, 0x04]), scene.label)
+
+    def test_type_five_upload_is_the_command_byte_then_the_blob_without_its_layout_byte(self) -> None:
+        forest = find(bundled_library(), "Forest")
+        self.assertEqual(scenes.scene_frames(forest).packets, tuple(multi_packets(b"\x58" + forest.blob[1:])))
+
+    def test_type_five_scene_with_an_unknown_layout_is_refused(self) -> None:
+        unknown = Scene("Odd", "x", SceneCode(9), SceneType.DIY_BLOB, b"\x51\x00", None)
+        with self.assertRaisesRegex(SceneError, "layout 0x51 has no known sender"):
+            scenes.scene_frames(unknown)
 
     def test_speed_capability_is_pinned(self) -> None:
         usable = {s.label for s in bundled_library() if s.speed_usable}
@@ -100,6 +84,10 @@ class SpeedRefusals(unittest.TestCase):
     def test_speed_on_other_layout_is_refused_with_the_layout(self) -> None:
         with self.assertRaisesRegex(SceneError, "layout 0x0a; this one is 0x05"):
             scenes.scene_frames(find(bundled_library(), "Thunderstorm"), SpeedLevel.FAST)
+
+    def test_speed_on_a_type_five_scene_is_refused_with_the_layout(self) -> None:
+        with self.assertRaisesRegex(SceneError, "layout 0x0a; this one is 0x50"):
+            scenes.scene_frames(find(bundled_library(), "Forest"), SpeedLevel.FAST)
 
     def test_speed_changes_the_upload_of_a_usable_scene(self) -> None:
         wave = find(bundled_library(), "Wave")

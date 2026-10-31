@@ -1,0 +1,117 @@
+"""LampPool: sessions that stay open between commands, and are replaced only when the link is known to be bad."""
+
+import asyncio
+import unittest
+
+import support  # noqa: F401
+from support import L1, L2, FakeLamp, connector_for, fast_timing
+from govee_h601e.errors import NotConfirmedError
+from govee_h601e.pool import LampPool
+
+
+def _pool(lamps: dict[str, FakeLamp], **timing: float) -> LampPool:
+    return LampPool(connector_for(lamps, fast_timing(**timing)))
+
+
+class Reuse(unittest.IsolatedAsyncioTestCase):
+    async def test_commands_share_one_connection_and_leave_it_open(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        async with pool.session(L1.address, "L1") as first:
+            pass
+        async with pool.session(L1.address, "L1") as second:
+            pass
+        self.assertIs(first, second)
+        self.assertEqual((lamp.connects, lamp.disconnects), (1, 0))
+        await pool.close()
+
+    async def test_close_disconnects_every_lamp_and_a_later_command_reconnects(self) -> None:
+        one, two = FakeLamp(), FakeLamp()
+        pool = _pool({L1.address: one, L2.address: two})
+        await pool.open(L1.address, "L1")
+        await pool.open(L2.address, "L2")
+        await pool.close()
+        self.assertEqual((one.disconnects, two.disconnects), (1, 1))
+        async with pool.session(L1.address, "L1"):
+            pass
+        self.assertEqual(one.connects, 2)
+        await pool.close()
+
+    async def test_a_lamp_that_failed_to_connect_is_tried_again_by_the_next_command(self) -> None:
+        lamp = FakeLamp(fail_connect=TimeoutError("no link"))
+        pool = _pool({L1.address: lamp})
+        with self.assertRaises(TimeoutError):
+            await pool.open(L1.address, "L1")
+        lamp.fail_connect = None
+        async with pool.session(L1.address, "L1"):
+            pass
+        self.assertEqual(lamp.connects, 1)
+        await pool.close()
+
+
+class Replacement(unittest.IsolatedAsyncioTestCase):
+    async def test_a_link_the_heartbeat_found_down_is_replaced_before_the_next_command(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp}, heartbeat_interval=0.02)
+        async with pool.session(L1.address, "L1") as first:
+            pass
+        lamp.fail_writes = True
+        with self.assertLogs("govee_h601e.session", "WARNING"):
+            await asyncio.sleep(0.08)
+        lamp.fail_writes = False
+        async with pool.session(L1.address, "L1") as second:
+            pass
+        self.assertIsNot(first, second)
+        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
+        await pool.close()
+
+    async def test_a_command_that_loses_the_link_fails_and_the_next_one_reconnects(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        with self.assertRaises(OSError):
+            async with pool.session(L1.address, "L1"):
+                raise OSError("link lost")
+        self.assertEqual(lamp.disconnects, 1)
+        async with pool.session(L1.address, "L1"):
+            pass
+        self.assertEqual(lamp.connects, 2)
+        await pool.close()
+
+    async def test_a_lamp_that_answers_but_does_not_show_the_state_keeps_its_connection(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        with self.assertRaises(NotConfirmedError):
+            async with pool.session(L1.address, "L1"):
+                raise NotConfirmedError("brightness 5%: the lamp reports 77%")
+        async with pool.session(L1.address, "L1"):
+            pass
+        self.assertEqual((lamp.connects, lamp.disconnects), (1, 0))
+        await pool.close()
+
+
+class Concurrency(unittest.IsolatedAsyncioTestCase):
+    async def test_commands_to_one_lamp_never_overlap_but_different_lamps_do(self) -> None:
+        pool = _pool({L1.address: FakeLamp(), L2.address: FakeLamp()})
+        active: dict[str, int] = {"L1": 0, "L2": 0}
+        peak = {"L1": 0, "L2": 0}
+        both_at_once = False
+
+        async def command(address: str, name: str) -> None:
+            nonlocal both_at_once
+            async with pool.session(address, name):
+                active[name] += 1
+                peak[name] = max(peak[name], active[name])
+                both_at_once = both_at_once or all(active.values())
+                await asyncio.sleep(0.03)
+                active[name] -= 1
+
+        await asyncio.gather(
+            command(L1.address, "L1"), command(L1.address, "L1"), command(L2.address, "L2"), command(L2.address, "L2")
+        )
+        self.assertEqual(peak, {"L1": 1, "L2": 1})
+        self.assertTrue(both_at_once)
+        await pool.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

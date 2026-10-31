@@ -219,13 +219,24 @@ def ring_effect_program(kind: RingEffect, rgb: Rgb, speed: SpeedByte) -> Program
 
 
 def zone_program(state: ZoneState) -> Program:
-    """Set the center and ring zones. Both off is a power-off; otherwise power on, settle, then the flags.
+    """Set the center and ring zones. Both off is a power-off; otherwise power on, settle, then the baseline and
+    the flags back to back.
 
+    Going from center only to ring only, the lamp shows both zones for about a second whatever the pause (pause
+    varied on L2; see PROTOCOL.md "Zones").
     Only the power-on frame is confirmed. Zone flags have no reading, so a lamp that drops them still passes.
     """
     if not state.center and not state.ring:
         return power_program(False)
-    return powered(zone_flag_frames(state), power_check(True))
+    baseline, flags = zone_flag_frames(state)
+
+    async def program(session: Session) -> None:
+        await _power_on(session)
+        await session.send(baseline)
+        await session.send_all([flags], FRAME_GAP)
+        await confirm(session, power_check(True))
+
+    return program
 
 
 def scene_program(scene: Scene, speed: SpeedLevel | None = None) -> Program:
