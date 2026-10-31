@@ -15,9 +15,32 @@ into the container). Run from this directory inside the container:
     .venv/bin/python -m govee_h601e TARGETS COMMAND [ARGS ...]
 
 `TARGETS` is `all` (scan for every `GVH601E` in range; finding none is an error), or a comma-separated list of
-lamp names and/or device addresses. The target comes first:
+lamp names and/or device addresses. With a lamp server running (below), `all` means the lamps the server holds and
+nothing is scanned. The target comes first:
 
     .venv/bin/python -m govee_h601e L2,L3 scene Cherry blossoms --speed 1
+
+## Lamp server
+
+Reaching a lamp over BlueZ is slow on this machine: about 2-9 s to connect a lamp that is alone, about 21 s for each
+further lamp while others stay connected, and about 10 s to disconnect one. Four lamps take about 80 s per command
+that way. The lamp server connects once and keeps every lamp's session open:
+
+    .venv/bin/python -m govee_h601e.server [TARGETS]
+
+`TARGETS` names the lamps to hold (lamp names and/or addresses); by default it is every lamp in the lamp file. The
+server connects them one after another, which takes about 70 s for four lamps, and prints `listening on PATH` and one
+line per lamp. Stop it with Ctrl-C or SIGTERM; it then disconnects all lamps (about 10 s).
+
+While it runs, the control CLI hands each command to it automatically and prints the same `ok` / `FAIL` lines. A
+command on held lamps then takes the time of the command itself (four scene uploads in 6.6 s). A lamp the server
+does not hold is rejected. A lamp whose link dropped is reconnected by the next command that needs it, and the
+command that found the link dead fails. Without a server, the CLI connects directly as before.
+
+The server owns its lamps, and a lamp allows one connection, so stop it before running anything that connects
+directly, such as the diagnostics or `tests/hw_round_t.py`. The socket is `$XDG_RUNTIME_DIR/govee-h601e.sock`
+(when that variable is an absolute path) or `<temporary directory>/govee-h601e-<uid>/govee-h601e.sock`. The socket
+and its directory are private to the user, and the CLI refuses a server that runs as another user.
 
 ## Lamp file
 
@@ -136,13 +159,14 @@ without judgment.
 `govee_h601e/` is layered, and each module imports only modules in a strictly lower layer:
 
     errors, values
-      protocol, config, speed
-        frames, session, arguments
+      protocol, config, speed, wire
+        frames, session, arguments, client
           scenes, connector
-            programs
-              runner
+            programs, pool
+              runner, commands
                 console
-                  cli, diag
+                  cli, diag, server
 
-`pyproject.toml` declares the package, its dependencies and the `govee-h601e` console script (`govee_h601e.cli:main`).
+`pyproject.toml` declares the package, its dependencies and the console scripts `govee-h601e` (`govee_h601e.cli:main`)
+and `govee-h601e-server` (`govee_h601e.server:main`).
 `govee.py` is not part of this package and was left unchanged.

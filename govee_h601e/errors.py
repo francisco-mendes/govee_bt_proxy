@@ -23,3 +23,15 @@ class SceneError(H601EError):
 
 class ConfigError(H601EError):
     """The lamp file cannot be read, or is not a valid lamp table."""
+
+
+class CommandError(H601EError):
+    """A command line cannot be turned into a command: bad arguments, or a name that does not resolve."""
+
+
+class WireError(H601EError):
+    """A message on the local server socket is malformed, or the connection ended before the replies did."""
+
+
+class ServerError(H601EError):
+    """The lamp server cannot start, for example because another server already listens on its socket."""

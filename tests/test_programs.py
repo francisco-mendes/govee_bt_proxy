@@ -105,6 +105,7 @@ class PoweredSequences(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lamp.frames, [power(True), *frames.zone_flag_frames(state), POWER_READ])
         gaps = _gaps(lamp)
         self.assertGreaterEqual(gaps[0], POWER_SETTLE - TOLERANCE)
+        self.assertLess(gaps[1], TOLERANCE)  # baseline and flags back to back (PROTOCOL.md "Zones")
 
     async def test_zone_program_both_off_is_power_off_and_confirmed(self) -> None:
         lamp = FakeLamp(power=True)

@@ -2,7 +2,8 @@
 
 The bundled library is package data (govee_h601e/data/scenes.json). Parsing turns its text into Scene values
 and is the only load step; everything after that is pure. A scene is sent as a 0xA3 upload followed by a select
-frame. A V5 scene's upload is its blob unchanged. An RGBIC scene's upload is the RGBIC header byte followed by its blob.
+frame. A V5 scene's upload is its blob unchanged. An RGBIC scene's upload is the RGBIC header byte followed by its
+blob. A type-5 scene with layout 0x50 uploads byte 0x58 followed by its blob without the layout byte.
 """
 
 import base64
@@ -24,6 +25,8 @@ from .values import SceneCode, SpeedLevel
 
 BUNDLED_LIBRARY_NAME = "scenes.json"
 RGBIC_HEADER = 0x02
+DIY_LAYOUT = 0x50  # first byte of the type-5 blobs that have a sender
+DIY_COMMAND = 0x58  # replaces that byte in the upload (app: MultiDiyFixedDeviceController); seen working for Forest
 
 
 class SceneType(enum.Enum):
@@ -87,6 +90,8 @@ def _upload_bytes(scene: Scene, speed: SpeedLevel | None) -> bytes:
         return bytes((RGBIC_HEADER,)) + _blob_with_speed(scene, speed)
     if scene.scene_type is SceneType.V5 and scene.layout == V5_LAYOUT:
         return _blob_with_speed(scene, speed)
+    if scene.scene_type is SceneType.DIY_BLOB and scene.layout == DIY_LAYOUT:
+        return bytes((DIY_COMMAND,)) + _blob_with_speed(scene, speed)[1:]
     raise SceneError(
         f"scene {scene.label!r}: sceneType {scene.scene_type.name} with layout 0x{scene.layout:02x} "
         "has no known sender"

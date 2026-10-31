@@ -1,0 +1,97 @@
+"""Lamp sessions that stay open between commands.
+
+Reaching a lamp is slow (seconds to connect, about ten to disconnect), so a process that serves many commands holds each
+lamp's session open and reuses it. The pool satisfies the runner's SessionOpener, so a program runs on a pooled lamp
+exactly as it runs on a freshly connected one. Commands to one lamp run one at a time; commands to different lamps
+run together.
+
+A session is replaced when its heartbeat found the link down, and after a command that failed with a transport error
+or with no answer from the lamp. The command that hits a dead link still fails; the next one reconnects.
+"""
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
+
+from .connector import Connector, Target, target_label
+from .errors import NoReplyError
+from .session import TRANSPORT_ERRORS, Session
+
+log = logging.getLogger(__name__)
+
+LINK_ERRORS: tuple[type[Exception], ...] = (NoReplyError, *TRANSPORT_ERRORS)
+
+
+@dataclass(frozen=True)
+class _Open:
+    """An open session and the stack that will close it."""
+
+    stack: AsyncExitStack
+    session: Session
+
+
+@dataclass
+class _Held:
+    """One lamp's slot: the lock that serializes its commands, and the open session if there is one."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    open: _Open | None = None
+
+
+class LampPool:
+    """The lamps' sessions, one slot per lamp. Use it through open(), session() and close()."""
+
+    def __init__(self, connector: Connector | None = None) -> None:
+        self._connector = Connector() if connector is None else connector
+        self._held: dict[str, _Held] = {}
+
+    def _slot(self, target: Target) -> _Held:
+        return self._held.setdefault(target_label(target), _Held())
+
+    async def _live(self, slot: _Held, target: Target, name: str | None) -> Session:
+        """The slot's session, opened first if there is none or its link is known to be down. The slot is locked."""
+        if slot.open is not None and slot.open.session.link_failure is None:
+            return slot.open.session
+        await self._drop(slot)
+        stack = AsyncExitStack()
+        try:
+            session = await stack.enter_async_context(self._connector.session(target, name))
+        except BaseException:
+            await stack.aclose()
+            raise
+        slot.open = _Open(stack, session)
+        return session
+
+    @staticmethod
+    async def _drop(slot: _Held) -> None:
+        opened, slot.open = slot.open, None
+        if opened is not None:
+            await opened.stack.aclose()
+
+    async def open(self, target: Target, name: str | None = None) -> None:
+        """Make sure the lamp has a live session, connecting it if needed."""
+        slot = self._slot(target)
+        async with slot.lock:
+            await self._live(slot, target, name)
+
+    @asynccontextmanager
+    async def session(self, target: Target, name: str | None = None) -> AsyncIterator[Session]:
+        """The lamp's live session, for one command. The session stays open afterwards."""
+        slot = self._slot(target)
+        async with slot.lock:
+            session = await self._live(slot, target, name)
+            try:
+                yield session
+            except LINK_ERRORS:
+                await self._drop(slot)
+                raise
+
+    async def close(self) -> None:
+        """Close and disconnect every lamp, all at once. A lamp that fails to close is logged, not raised."""
+        slots = list(self._held.items())
+        outcomes = await asyncio.gather(*(self._drop(slot) for _, slot in slots), return_exceptions=True)
+        for (label, _), outcome in zip(slots, outcomes):
+            if isinstance(outcome, BaseException):
+                log.warning("%s: closing failed", label, exc_info=outcome)

@@ -127,6 +127,11 @@ class Session:
         self._last_write = 0.0
         self._link_failure: Exception | None = None
 
+    @property
+    def link_failure(self) -> Exception | None:
+        """The write error that ended the heartbeat, or None while the link is believed to be up."""
+        return self._link_failure
+
     async def __aenter__(self) -> Self:
         await self.open()
         return self

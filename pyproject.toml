@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 govee-h601e = "govee_h601e.cli:main"
+govee-h601e-server = "govee_h601e.server:main"
 
 [tool.setuptools.packages.find]
 include = ["govee_h601e*"]

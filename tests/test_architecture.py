@@ -19,18 +19,23 @@ LAYER = {
     "protocol": 1,
     "config": 1,
     "speed": 1,
+    "wire": 1,
     "frames": 2,
     "session": 2,
     "arguments": 2,
+    "client": 2,
     "scenes": 3,
     "connector": 3,
     "programs": 4,
+    "pool": 4,
     "runner": 5,
+    "commands": 5,
     "console": 6,
     "cli": 7,
     "diag": 7,
+    "server": 7,
 }
-PURE_LAYERS = ("errors", "values", "protocol", "frames", "speed", "scenes", "config", "arguments")
+PURE_LAYERS = ("errors", "values", "protocol", "frames", "speed", "scenes", "config", "arguments", "wire")
 THIRD_PARTY_OWNERS = {"bleak": {"session", "connector"}, "Crypto": {"protocol"}}
 # Only these modules may import the protocol module. Programs use its typed Reply, never its bytes.
 PROTOCOL_IMPORTERS = {"frames", "scenes", "session", "programs"}

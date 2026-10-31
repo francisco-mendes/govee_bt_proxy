@@ -10,6 +10,7 @@ from .config import Light, LampTable, ScanAll, Targets, light_for_address
 from .connector import discover
 from .programs import Program
 from .runner import LampResult, SessionOpener, run_on_lights
+from .wire import LampReply, Rejected, Reply
 
 PACKAGE_LOGGER = "govee_h601e"
 
@@ -34,11 +35,28 @@ def print_fail(message: str) -> int:
     return 1
 
 
+def print_replies(replies: Sequence[Reply]) -> int:
+    """Print one line per lamp, or the server's rejection, and return the exit code: 0 only if every lamp is ok."""
+    code = 0
+    for reply in replies:
+        if isinstance(reply, Rejected):
+            code = print_fail(reply.message)
+        elif reply.ok:
+            print(f"ok {reply.lamp}", flush=True)
+        else:
+            print(f"FAIL {reply.lamp}: {reply.reason}", flush=True)
+            code = 1
+    return code
+
+
+def lamp_replies(results: Sequence[LampResult]) -> list[LampReply]:
+    """One reply per lamp, the wire form of its result."""
+    return [LampReply(result.light.name, None if result.ok else result.reason) for result in results]
+
+
 def print_results(results: Sequence[LampResult]) -> int:
     """Print one line per lamp and return the exit code: 0 only if every lamp is ok."""
-    for result in results:
-        print(f"ok {result.light.name}" if result.ok else f"FAIL {result.light.name}: {result.reason}", flush=True)
-    return 0 if all(result.ok for result in results) else 1
+    return print_replies(lamp_replies(results))
 
 
 async def execute(

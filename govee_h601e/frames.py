@@ -206,15 +206,15 @@ def zone_baseline() -> bytes:
     return zone_flags_frame(ZONE_BASELINE)
 
 
-def zone_flag_frames(state: ZoneState) -> list[bytes]:
-    """Baseline frame, then the flags for `state`. Only meaningful while the lamp is powered on.
+def zone_flag_frames(state: ZoneState) -> tuple[bytes, bytes]:
+    """Baseline frame and the flags frame for `state`, in send order. Only meaningful while the lamp is powered on.
 
     Raises ValueError for the both-off state, which is a power-off rather than a flag sequence.
     """
     flags = ZONE_FLAGS.get(state)
     if flags is None:
         raise ValueError(f"no zone flags are known for center={state.center} ring={state.ring}")
-    return [zone_baseline(), zone_flags_frame(flags)]
+    return (zone_baseline(), zone_flags_frame(flags))
 
 
 def read(cmd: Command) -> bytes:
