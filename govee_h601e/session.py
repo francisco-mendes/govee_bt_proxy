@@ -1,17 +1,16 @@
-"""Bluetooth transport for one lamp. The only module that imports bleak.
+"""One lamp's protocol conversation over an already-connected transport. Talks to a Transport; imports only bleak's error type.
 
-A Session connects one lamp, runs the two-step handshake, writes encrypted frames and matches replies to
-requests by (proType, cmd). It moves frames and correlates replies; it never interprets a frame.
+A Session starts notifications, runs the handshake, keeps the heartbeat, writes encrypted frames and matches
+replies to requests by (proType, cmd). It moves frames and correlates replies; it never interprets a frame.
+It never connects or disconnects: the owner of the transport does that (see connector).
 """
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Iterable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, Self
 
-from bleak import BleakClient, BleakScanner
 from bleak.exc import BleakError
 
 from .errors import HandshakeError, NoReplyError
@@ -30,21 +29,24 @@ from .protocol import (
 
 log = logging.getLogger(__name__)
 
-FRAME_GAP = 0.15  # default pause after each frame of send_all
-HEARTBEAT_INTERVAL = 4.0  # idle time after which the session sends a heartbeat
-HANDSHAKE_TIMEOUT = 6.0
-REQUEST_TIMEOUT = 2.0
-# A key whose request timed out is held back this long, so that its late reply cannot be taken by the
-# next request with the same key.
-LATE_REPLY_WINDOW = 0.5
-CONNECT_TIMEOUT = 20.0
-SCAN_TIMEOUT = 8.0
-LAMP_NAME_PREFIX = "GVH601E"
 # Failures of the radio link or of the operating system's Bluetooth stack.
 TRANSPORT_ERRORS: tuple[type[Exception], ...] = (BleakError, OSError, TimeoutError)
 
 ReplyKey = tuple[ProType, int]
 NotifyCallback = Callable[[Any, bytearray], None]
+
+
+@dataclass(frozen=True)
+class SessionTiming:
+    """Time bounds, in seconds, for one session. Passed explicitly; nothing reads them globally."""
+
+    handshake_timeout: float = 6.0
+    request_timeout: float = 2.0
+    # A key whose request timed out is held back this long, so that its late reply is not taken by the
+    # next request with the same key.
+    late_reply_window: float = 0.5
+    # Idle time after which the session writes a heartbeat.
+    heartbeat_interval: float = 4.0
 
 
 class CharacteristicLike(Protocol):
@@ -64,18 +66,22 @@ class ServiceLike(Protocol):
 
 
 class Transport(Protocol):
-    """The part of a bleak client that a Session uses."""
+    """A connected GATT client, as far as a Session is concerned."""
 
     @property
     def services(self) -> Iterable[ServiceLike]: ...
 
-    async def connect(self) -> object: ...
-
-    async def disconnect(self) -> object: ...
-
     async def start_notify(self, char_specifier: str, callback: NotifyCallback) -> None: ...
 
+    async def stop_notify(self, char_specifier: str) -> None: ...
+
     async def write_gatt_char(self, char_specifier: str, data: bytes, response: bool = False) -> None: ...
+
+
+class Client(Transport, Protocol):
+    """A transport that the Connector can also disconnect. A bleak client satisfies it."""
+
+    async def disconnect(self) -> object: ...
 
 
 @dataclass(frozen=True)
@@ -102,29 +108,16 @@ def _decode(raw: bytes, key: bytes) -> Reply | None:
 
 
 class Session:
-    """One connected lamp. Use `async with` or call open() and close(). Not reusable after close()."""
+    """One lamp's conversation. Use `async with` or call open() and close(). Not reusable after close()."""
 
-    def __init__(
-        self,
-        transport: Transport,
-        name: str,
-        *,
-        heartbeat: bytes,
-        connect_lock: asyncio.Lock | None = None,
-        handshake_timeout: float | None = None,
-        heartbeat_interval: float | None = None,
-        late_reply_window: float | None = None,
-    ) -> None:
+    def __init__(self, transport: Transport, name: str, *, heartbeat: bytes, timing: SessionTiming) -> None:
         self._transport = transport
         self.name = name
         self._heartbeat = heartbeat
         self._heartbeat_key: ReplyKey = header(heartbeat)
-        self._connect_lock = asyncio.Lock() if connect_lock is None else connect_lock
-        self._handshake_timeout = HANDSHAKE_TIMEOUT if handshake_timeout is None else handshake_timeout
-        self._heartbeat_interval = HEARTBEAT_INTERVAL if heartbeat_interval is None else heartbeat_interval
-        self._late_reply_window = LATE_REPLY_WINDOW if late_reply_window is None else late_reply_window
+        self._timing = timing
         self._opened = False
-        self._connected = False
+        self._notifying = False
         self._closed = False
         self._key: bytes | None = None
         self._handshake_inbox: asyncio.Queue[bytes] | None = None
@@ -142,16 +135,14 @@ class Session:
         await self.close()
 
     async def open(self) -> None:
-        """Connect (one connect at a time across sessions sharing the lock), handshake, start the heartbeat."""
+        """Start notifications, run the handshake and start the heartbeat. The transport must already be connected."""
         if self._opened:
             raise RuntimeError(f"{self.name}: open() called twice")
         self._opened = True
         try:
-            async with self._connect_lock:
-                await self._transport.connect()
-            self._connected = True
             self._handshake_inbox = asyncio.Queue()
             await self._transport.start_notify(NOTIFY_UUID, self._on_notify)
+            self._notifying = True
             self._key = await self._handshake()
             stale = self._handshake_inbox.qsize()
             self._handshake_inbox = None
@@ -164,7 +155,10 @@ class Session:
             raise
 
     async def close(self) -> None:
-        """Stop the heartbeat and disconnect. Idempotent; a disconnect failure is logged, not raised."""
+        """Stop the heartbeat and notifications. Idempotent. Does not disconnect: the owner of the transport does.
+
+        A failure to stop notifications is logged, not raised, so that it cannot hide the error that closed the session.
+        """
         if self._closed:
             return
         self._closed = True
@@ -173,39 +167,35 @@ class Session:
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        if self._connected:
-            self._connected = False
+        if self._notifying:
+            self._notifying = False
             try:
-                await self._transport.disconnect()
+                await self._transport.stop_notify(NOTIFY_UUID)
             except TRANSPORT_ERRORS as exc:
-                log.warning("%s: disconnect failed", self.name, exc_info=exc)
+                log.warning("%s: stopping notifications failed", self.name, exc_info=exc)
 
     async def send(self, frame: bytes) -> None:
         """Write one frame without waiting for an answer."""
         await self._write(frame)
 
-    async def send_all(self, frames: Sequence[bytes], gap: float | None = None) -> None:
-        """Write each frame, then pause `gap` seconds (FRAME_GAP when omitted). Nothing waits for answers."""
-        pause = FRAME_GAP if gap is None else gap
+    async def send_all(self, frames: Sequence[bytes], gap: float) -> None:
+        """Write each frame, then pause `gap` seconds. Nothing waits for answers."""
         for frame in frames:
             await self._write(frame)
-            await asyncio.sleep(pause)
+            await asyncio.sleep(gap)
 
-    async def pause(self, seconds: float) -> None:
-        await asyncio.sleep(seconds)
-
-    async def request(self, frame: bytes, timeout: float | None = None) -> Reply:
+    async def request(self, frame: bytes) -> Reply:
         """Write `frame` and return the lamp's reply with the same (proType, cmd).
 
-        Raises NoReplyError if no reply arrives within `timeout` seconds.
+        Raises NoReplyError if no reply arrives within the request timeout.
 
         Replies are matched on (proType, cmd) only. A reply that arrives after its request timed out is
-        ignored if it comes within LATE_REPLY_WINDOW: the next request with that key waits out the window
-        before it registers. A later reply with the same key is indistinguishable from the next request's
-        own reply and is taken as that reply.
+        ignored if it comes within the late-reply window: the next request with that key waits out the
+        window before it registers. A later reply with the same key is indistinguishable from the next
+        request's own reply and is taken as that reply.
         """
         key = header(frame)
-        limit = REQUEST_TIMEOUT if timeout is None else timeout
+        limit = self._timing.request_timeout
         await self._wait_out_quarantine(key)
         if key in self._pending:
             raise RuntimeError(f"{self.name}: a request for {_describe(key)} is already pending")
@@ -218,7 +208,7 @@ class Session:
                 async with asyncio.timeout(limit):
                     return await future
             except TimeoutError:
-                self._quarantine[key] = loop.time() + self._late_reply_window
+                self._quarantine[key] = loop.time() + self._timing.late_reply_window
                 raise NoReplyError(f"no reply to {_describe(key)} within {limit:g} s") from None
         finally:
             if self._pending.get(key) is future:
@@ -244,7 +234,7 @@ class Session:
         inbox = self._handshake_inbox
         assert inbox is not None
         try:
-            async with asyncio.timeout(self._handshake_timeout):
+            async with asyncio.timeout(self._timing.handshake_timeout):
                 while True:
                     reply = _decode(await inbox.get(), COMM_KEY)
                     if reply is not None and reply.pro is ProType.HANDSHAKE and reply.cmd == step:
@@ -252,7 +242,7 @@ class Session:
                     log.debug("%s: ignored a notification while waiting for handshake step %d", self.name, step)
         except TimeoutError:
             raise HandshakeError(
-                f"no reply to handshake step {step} within {self._handshake_timeout:g} s"
+                f"no reply to handshake step {step} within {self._timing.handshake_timeout:g} s"
             ) from None
 
     def _on_notify(self, _sender: Any, data: bytearray) -> None:
@@ -294,14 +284,14 @@ class Session:
         self._quarantine.pop(key, None)
 
     async def _heartbeat_loop(self) -> None:
-        """Send a heartbeat once no frame has been written for HEARTBEAT_INTERVAL.
+        """Send a heartbeat once no frame has been written for the heartbeat interval.
 
         A failed write is kept as the link failure, so the next command reports it with its own error type.
         """
         loop = asyncio.get_running_loop()
         try:
             while True:
-                idle = self._last_write + self._heartbeat_interval - loop.time()
+                idle = self._last_write + self._timing.heartbeat_interval - loop.time()
                 if idle > 0:
                     await asyncio.sleep(idle)
                     continue
@@ -311,33 +301,3 @@ class Session:
         except TRANSPORT_ERRORS as exc:
             log.warning("%s: heartbeat write failed; the next command reports the lost link", self.name, exc_info=exc)
             self._link_failure = exc
-
-
-class Connector:
-    """Opens sessions for lamps. Connects are serialized here, because BlueZ accepts one LE connect at a time."""
-
-    def __init__(self, heartbeat: bytes, transport_factory: Callable[[str], Transport] | None = None) -> None:
-        self._heartbeat = heartbeat
-        self._transport_factory = _bleak_transport if transport_factory is None else transport_factory
-        self._connect_lock = asyncio.Lock()
-
-    @asynccontextmanager
-    async def session(self, address: str, name: str | None = None) -> AsyncIterator[Session]:
-        session = Session(
-            self._transport_factory(address),
-            address if name is None else name,
-            heartbeat=self._heartbeat,
-            connect_lock=self._connect_lock,
-        )
-        async with session:
-            yield session
-
-
-def _bleak_transport(address: str) -> Transport:
-    return BleakClient(address, timeout=CONNECT_TIMEOUT)
-
-
-async def discover(prefix: str = LAMP_NAME_PREFIX, timeout: float = SCAN_TIMEOUT) -> list[str]:
-    """Addresses of advertising devices whose name starts with `prefix`."""
-    devices = await BleakScanner.discover(timeout=timeout)
-    return [device.address for device in devices if (device.name or "").startswith(prefix)]

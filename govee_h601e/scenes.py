@@ -1,8 +1,8 @@
-"""Scene library model and scene -> frame lists.
+"""Scene library model, loading, and scene -> frame lists.
 
-Loading reads the library JSON once per path (cached) and turns it into Scene values; everything after
-that is pure. A scene is sent as a 0xA3 upload followed by a select frame. The upload depends on the
-scene's type: V5 scenes send their blob without the layout byte, RGBIC scenes send the whole blob.
+The bundled library is package data (govee_h601e/data/scenes.json). Parsing turns its text into Scene values
+and is the only load step; everything after that is pure. A scene is sent as a 0xA3 upload followed by a select
+frame. A V5 scene's upload is its blob unchanged. An RGBIC scene's upload is the RGBIC header byte followed by its blob.
 """
 
 import base64
@@ -10,18 +10,19 @@ import difflib
 import enum
 import functools
 import json
-from collections.abc import Callable
-from dataclasses import dataclass, replace
-from pathlib import Path
+from collections.abc import Sequence
+from dataclasses import dataclass
+from importlib import resources
+from importlib.resources.abc import Traversable
 from typing import Any
 
 from .errors import SceneError
 from .frames import scene_select
 from .protocol import multi_packets
-from .speed import LAYOUT, LEVEL_COUNT, Levels, PageSpeed, SpeedConfig, apply_speed
+from .speed import LEVEL_COUNT, V5_LAYOUT, Levels, PageSpeed, SpeedConfig, apply_speed
 from .values import SceneCode, SpeedLevel
 
-DEFAULT_LIBRARY = Path(__file__).resolve().parent.parent / "h601e_scenes.json"
+BUNDLED_LIBRARY_NAME = "scenes.json"
 RGBIC_HEADER = 0x02
 
 
@@ -56,7 +57,7 @@ class Scene:
     @property
     def speed_usable(self) -> bool:
         """Speed can be applied only when configured and the blob has the one layout that is implemented."""
-        return self.speed is not None and self.layout == LAYOUT
+        return self.speed is not None and self.layout == V5_LAYOUT
 
 
 @dataclass(frozen=True)
@@ -67,29 +68,36 @@ class SceneFrames:
     select: bytes
 
 
-@dataclass(frozen=True)
-class _Upload:
-    header: int
-    data: bytes
+def _blob_with_speed(scene: Scene, speed: SpeedLevel | None) -> bytes:
+    if speed is None:
+        return scene.blob
+    if scene.speed is None:
+        raise SceneError(f"scene {scene.label!r} does not support speed")
+    if not scene.speed_usable:
+        raise SceneError(
+            f"scene {scene.label!r}: speed is only available for layout 0x{V5_LAYOUT:02x}; this one is "
+            f"0x{scene.layout:02x}"
+        )
+    return apply_speed(scene.blob, scene.speed, speed)
 
 
-def _v5_upload(blob: bytes) -> _Upload:
-    return _Upload(LAYOUT, blob[1:])
-
-
-def _rgbic_upload(blob: bytes) -> _Upload:
-    return _Upload(RGBIC_HEADER, blob)
-
-
-def _sender_for(scene: Scene) -> Callable[[bytes], _Upload]:
-    """The upload builder for a scene. Refuses scenes that have no known sender."""
-    if scene.scene_type is SceneType.V5 and scene.layout == LAYOUT:
-        return _v5_upload
+def _upload_bytes(scene: Scene, speed: SpeedLevel | None) -> bytes:
+    """The bytes a scene uploads, with `speed` applied when given. Refuses scenes that have no known upload."""
     if scene.scene_type is SceneType.RGBIC:
-        return _rgbic_upload
+        return bytes((RGBIC_HEADER,)) + _blob_with_speed(scene, speed)
+    if scene.scene_type is SceneType.V5 and scene.layout == V5_LAYOUT:
+        return _blob_with_speed(scene, speed)
     raise SceneError(
         f"scene {scene.label!r}: sceneType {scene.scene_type.name} with layout 0x{scene.layout:02x} "
         "has no known sender"
+    )
+
+
+def scene_frames(scene: Scene, speed: SpeedLevel | None = None) -> SceneFrames:
+    """The upload and select frames for `scene`, with `speed` applied when given."""
+    return SceneFrames(
+        packets=tuple(multi_packets(_upload_bytes(scene, speed))),
+        select=scene_select(scene.code),
     )
 
 
@@ -116,7 +124,9 @@ def _parse_speed(config_text: str) -> SpeedConfig:
     return SpeedConfig(pages)
 
 
-def _scene_from_effect(category: str, scene_name: str, effects: list[dict[str, Any]], effect: dict[str, Any]) -> Scene | None:
+def _scene_from_effect(
+    category: str, scene_name: str, effects: list[dict[str, Any]], effect: dict[str, Any]
+) -> Scene | None:
     param = effect.get("scenceParam")
     if not param:
         return None
@@ -139,26 +149,41 @@ def _scene_from_effect(category: str, scene_name: str, effects: list[dict[str, A
         raise SceneError(f"scene {label!r} in the library is malformed: {exc}") from exc
 
 
-@functools.lru_cache(maxsize=None)
-def load_library(path: Path = DEFAULT_LIBRARY) -> tuple[Scene, ...]:
-    """Read and parse the library file. Cached per path, so each file is read at most once per process."""
-    with open(path, encoding="utf-8") as handle:
-        document = json.load(handle)
-    scenes: list[Scene] = []
-    for category in document["data"]["categories"]:
-        for scene in category["scenes"]:
-            effects = scene["lightEffects"]
-            for effect in effects:
-                entry = _scene_from_effect(category["categoryName"], scene["sceneName"], effects, effect)
-                if entry is not None:
-                    scenes.append(entry)
+def parse_library(text: str) -> tuple[Scene, ...]:
+    """Scenes from the library document. Any malformed document raises SceneError."""
+    try:
+        document = json.loads(text)
+        scenes: list[Scene] = []
+        for category in document["data"]["categories"]:
+            for scene in category["scenes"]:
+                effects = scene["lightEffects"]
+                for effect in effects:
+                    entry = _scene_from_effect(category["categoryName"], scene["sceneName"], effects, effect)
+                    if entry is not None:
+                        scenes.append(entry)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise SceneError(f"scene library is malformed: {exc}") from exc
     return tuple(scenes)
 
 
-def find(name: str, path: Path = DEFAULT_LIBRARY) -> Scene:
-    """The single scene whose label equals `name`, ignoring case."""
+def read_library(source: Traversable) -> tuple[Scene, ...]:
+    """Scenes from a library file. A file that cannot be read or parsed raises SceneError."""
+    try:
+        text = source.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SceneError(f"cannot read the scene library {source}: {exc}") from exc
+    return parse_library(text)
+
+
+@functools.cache
+def bundled_library() -> tuple[Scene, ...]:
+    """The library shipped inside the package. Read and parsed once per process."""
+    return read_library(resources.files("govee_h601e") / "data" / BUNDLED_LIBRARY_NAME)
+
+
+def find(library: Sequence[Scene], name: str) -> Scene:
+    """The single scene in `library` whose label equals `name`, ignoring case."""
     wanted = name.lower()
-    library = load_library(path)
     hits = [scene for scene in library if scene.label.lower() == wanted]
     if len(hits) == 1:
         return hits[0]
@@ -167,25 +192,3 @@ def find(name: str, path: Path = DEFAULT_LIBRARY) -> Scene:
     by_lower = {scene.label.lower(): scene.label for scene in library}
     close = [by_lower[match] for match in difflib.get_close_matches(wanted, by_lower, n=5, cutoff=0.4)]
     raise SceneError(f"no scene named {name!r}; closest matches: {', '.join(close) or 'none'}")
-
-
-def _with_speed(scene: Scene, speed: SpeedLevel) -> Scene:
-    if scene.speed is None:
-        raise SceneError(f"scene {scene.label!r} does not support speed")
-    if not scene.speed_usable:
-        raise SceneError(
-            f"scene {scene.label!r}: speed is only available for layout 0x{LAYOUT:02x}; this one is "
-            f"0x{scene.layout:02x}"
-        )
-    return replace(scene, blob=apply_speed(scene.blob, scene.speed, speed))
-
-
-def scene_frames(scene: Scene, speed: SpeedLevel | None = None) -> SceneFrames:
-    """The upload and select frames for `scene`, with `speed` applied when given."""
-    sender = _sender_for(scene)  # a scene without a sender is refused before its speed is considered
-    blob = scene.blob if speed is None else _with_speed(scene, speed).blob
-    upload = sender(blob)
-    return SceneFrames(
-        packets=tuple(multi_packets(bytes((upload.header,)), upload.data)),
-        select=scene_select(scene.code),
-    )

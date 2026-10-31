@@ -5,9 +5,10 @@ import unittest
 
 import support  # noqa: F401
 from govee_h601e import protocol
-from govee_h601e.frames import ZoneFlags, power_state, brightness_of, mode_of, SubMode
+from govee_h601e import frames
+from govee_h601e.frames import ColorMode, SceneMode, ZoneFlags, brightness_of, mode_state, power_state
 from govee_h601e.protocol import COMM_KEY, ProType, Reply
-from govee_h601e.values import EffectSpeed, Kelvin, Percent, Rgb, Seconds, Segments, SceneCode, SpeedLevel
+from govee_h601e.values import Kelvin, Percent, Rgb, Seconds, SceneCode, Segments, SpeedByte, SpeedLevel
 
 
 def checksum_ok(packet: bytes) -> bool:
@@ -59,25 +60,28 @@ class MultiPacketUploads(unittest.TestCase):
     def test_reassembly_for_every_length_up_to_300(self) -> None:
         for header in (b"\x0a", b"\x02"):
             for length in range(0, 301):
-                data = bytes((i * 31 + length) & 255 for i in range(length))
-                packets = protocol.multi_packets(header, data)
+                upload = header + bytes((i * 31 + length) & 255 for i in range(length))
+                packets = protocol.multi_packets(upload)
                 count = len(packets)
                 first, middle, last = packets[0], packets[1:-1], packets[-1]
                 self.assertGreaterEqual(count, 2)
                 self.assertTrue(all(checksum_ok(p) for p in packets), (header, length))
                 self.assertEqual(first[:3], bytes([0xA3, 0, 1]))
                 self.assertEqual(first[3], count)
-                self.assertEqual(first[4 : 4 + len(header)], header)
                 self.assertEqual([p[1] for p in middle], list(range(1, count - 1)))
                 self.assertTrue(all(p[0] == 0xA3 for p in packets))
                 self.assertEqual((last[0], last[1]), (0xA3, 0xFF))
-                joined = first[4 + len(header) : 19] + b"".join(p[2:19] for p in middle) + last[2:19]
-                self.assertEqual(joined[:length], data, (header, length))
-                self.assertEqual(joined[length:], bytes(len(joined) - length), (header, length))
+                joined = first[4:19] + b"".join(p[2:19] for p in middle) + last[2:19]
+                self.assertEqual(joined[: len(upload)], upload, (header, length))
+                self.assertEqual(joined[len(upload) :], bytes(len(joined) - len(upload)), (header, length))
+
+    def test_first_packet_holds_the_upload_start_at_byte_four(self) -> None:
+        packets = protocol.multi_packets(bytes([0x0A, 1, 2, 3]))
+        self.assertEqual(packets[0][4:8], bytes([0x0A, 1, 2, 3]))
 
     def test_oversized_upload_is_refused(self) -> None:
         with self.assertRaises(ValueError):
-            protocol.multi_packets(b"\x0a", bytes(17 * 300))
+            protocol.multi_packets(bytes(17 * 300))
 
 
 class ValueTypes(unittest.TestCase):
@@ -87,17 +91,23 @@ class ValueTypes(unittest.TestCase):
             lambda: Rgb(0, -1, 0),
             lambda: Rgb(True, 0, 0),
             lambda: Percent(101),
+            lambda: Percent(True),
+            lambda: Percent(1.5),  # type: ignore[arg-type]
             lambda: Kelvin(2199),
             lambda: Kelvin(6501),
-            lambda: EffectSpeed(256),
+            lambda: SpeedByte(256),
             lambda: SceneCode(0x10000),
             lambda: SceneCode(-1),
             lambda: Segments.ring_segment(6),
-            lambda: ZoneFlags(2, 0, 0),
         )
         for build in refused:
             with self.subTest(build=build), self.assertRaises(ValueError):
                 build()
+
+    def test_zone_flags_must_be_bools(self) -> None:
+        with self.assertRaises(TypeError):
+            ZoneFlags(2, False, False)  # type: ignore[arg-type]
+        self.assertEqual(ZoneFlags(True, False, True).to_bytes(), bytes([1, 0, 1]))
 
     def test_seconds_rejects_non_positive_and_non_finite(self) -> None:
         for bad in (0, -1, float("inf"), float("nan")):
@@ -105,13 +115,16 @@ class ValueTypes(unittest.TestCase):
                 Seconds(bad)
         self.assertEqual(Seconds(0.5).value, 0.5)
 
-    def test_segments_are_strict_and_empty_is_refused_on_the_wire(self) -> None:
+    def test_segments_allow_the_empty_set_for_algebra_but_no_frame_can_carry_it(self) -> None:
+        empty = Segments(0)
+        self.assertFalse(empty)
+        self.assertEqual(Segments.RING & Segments.CENTER, empty)
+        with self.assertRaisesRegex(ValueError, "at least one segment"):
+            empty.mask_bytes()
+        with self.assertRaisesRegex(ValueError, "at least one segment"):
+            frames.color(Rgb(1, 2, 3), empty)
         with self.assertRaises(ValueError):
             Segments(1 << 14)
-        with self.assertRaises(ValueError):
-            Segments(1 << 30)
-        with self.assertRaises(ValueError):
-            Segments(0).mask_bytes()
 
     def test_segment_masks_match_the_wire(self) -> None:
         self.assertEqual(Segments.RING.mask_bytes(), bytes([0x3F, 0, 0]))
@@ -126,11 +139,21 @@ class ValueTypes(unittest.TestCase):
 
 
 class TypedReplies(unittest.TestCase):
-    def test_readers_decode_read_replies(self) -> None:
+    def test_power_and_brightness_decode(self) -> None:
         self.assertTrue(power_state(Reply(ProType.READ, 0x01, b"\x01" + bytes(16))))
         self.assertFalse(power_state(Reply(ProType.READ, 0x01, bytes(17))))
         self.assertEqual(brightness_of(Reply(ProType.READ, 0x04, bytes([60]) + bytes(16))), Percent(60))
-        self.assertEqual(mode_of(Reply(ProType.READ, 0x05, bytes([0x15]) + bytes(16))), SubMode.COLOR)
+
+    def test_color_mode_reads_the_big_endian_temperature_field(self) -> None:
+        self.assertEqual(mode_state(Reply(ProType.READ, 0x05, bytes([0x15, 0x0A, 0x8C]) + bytes(14))), ColorMode(Kelvin(2700)))
+        self.assertEqual(mode_state(Reply(ProType.READ, 0x05, bytes([0x15, 0x0F, 0xA0]) + bytes(14))), ColorMode(Kelvin(4000)))
+
+    def test_color_mode_with_zero_field_has_no_temperature(self) -> None:
+        self.assertEqual(mode_state(Reply(ProType.READ, 0x05, bytes([0x15, 0x00, 0x00]) + bytes(14))), ColorMode(None))
+
+    def test_scene_mode_reads_the_little_endian_code(self) -> None:
+        self.assertEqual(mode_state(Reply(ProType.READ, 0x05, bytes([0x04, 0xFD, 0x35]) + bytes(14))), SceneMode(SceneCode(0x35FD)))
+        self.assertEqual(mode_state(Reply(ProType.READ, 0x05, bytes([0x04, 0xFE, 0x35]) + bytes(14))), SceneMode(SceneCode(0x35FE)))
 
     def test_readers_refuse_other_replies(self) -> None:
         with self.assertRaises(ValueError):
@@ -138,7 +161,7 @@ class TypedReplies(unittest.TestCase):
         with self.assertRaises(ValueError):
             brightness_of(Reply(ProType.READ, 0x01, bytes(17)))
         with self.assertRaises(ValueError):
-            mode_of(Reply(ProType.READ, 0x05, bytes([0x07]) + bytes(16)))
+            mode_state(Reply(ProType.READ, 0x05, bytes([0x07]) + bytes(16)))
         with self.assertRaises(ValueError):
             power_state(Reply(ProType.READ, 0x01, bytes([2]) + bytes(16)))
 

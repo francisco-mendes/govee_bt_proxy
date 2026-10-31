@@ -9,10 +9,11 @@ import unittest
 import support  # noqa: F401  (sets up the import path)
 from golden_data import GOLDEN
 from govee_h601e import frames, protocol, scenes
-from govee_h601e.frames import SpeedEffect
+from govee_h601e.frames import RingEffect
 from govee_h601e.protocol import COMM_KEY, ProType
+from govee_h601e.scenes import bundled_library
 from govee_h601e.speed import apply_speed
-from govee_h601e.values import DEFAULT_EFFECT_SPEED, EffectSpeed, Kelvin, Percent, Rgb, SceneCode, Segments, SpeedLevel, ZoneState
+from govee_h601e.values import DEFAULT_SPEED_BYTE, Kelvin, Percent, Rgb, SceneCode, Segments, SpeedByte, SpeedLevel, ZoneState
 
 
 def hx(data: bytes) -> str:
@@ -21,6 +22,10 @@ def hx(data: bytes) -> str:
 
 def _rgb(text: str) -> Rgb:
     return Rgb(*(int(part) for part in text.split(",")))
+
+
+def _scene(name: str):  # type: ignore[no-untyped-def]
+    return scenes.find(bundled_library(), name)
 
 
 class GoldenFrames(unittest.TestCase):
@@ -49,26 +54,27 @@ class GoldenFrames(unittest.TestCase):
         for index, want in GOLDEN["color_seg"].items():
             self.assertEqual(hx(frames.color(Rgb(1, 2, 3), Segments.ring_segment(int(index)))), want, index)
 
-    def test_temperature(self) -> None:
+    def test_temperature_whole_lamp_and_masked(self) -> None:
         for kelvin, want in GOLDEN["temp"].items():
             self.assertEqual(hx(frames.temperature(Kelvin(int(kelvin)))), want, kelvin)
+            self.assertEqual(hx(frames.temperature(Kelvin(int(kelvin)), None)), want, kelvin)
 
     def test_solid_ignores_speed_and_matches_the_default(self) -> None:
         for key, want in GOLDEN["fx"].items():
-            name, color, speed_text = key.split("|")
+            name, color, _speed_text = key.split("|")
             if name != "solid":
                 continue
             self.assertEqual(hx(frames.solid(_rgb(color))), want, key)
             self.assertEqual(want, GOLDEN["fx"][f"solid|{color}|None"], key)
 
-    def test_speed_effects(self) -> None:
+    def test_ring_effects(self) -> None:
         checked = 0
         for key, want in GOLDEN["fx"].items():
             name, color, speed_text = key.split("|")
             if name == "solid":
                 continue
-            speed = DEFAULT_EFFECT_SPEED if speed_text == "None" else EffectSpeed(int(speed_text))
-            got = frames.speed_effect(SpeedEffect(name), _rgb(color), speed)
+            speed = DEFAULT_SPEED_BYTE if speed_text == "None" else SpeedByte(int(speed_text))
+            got = frames.ring_effect(RingEffect(name), _rgb(color), speed)
             self.assertEqual(hx(got), want, key)
             checked += 1
         self.assertEqual(checked, 36)
@@ -86,7 +92,8 @@ class GoldenFrames(unittest.TestCase):
         for key, want in GOLDEN["multi"].items():
             header, length = key.split("|")
             data = bytes((i * 7 + 3) & 255 for i in range(int(length)))
-            self.assertEqual([hx(p) for p in protocol.multi_packets(bytes([int(header, 16)]), data)], want, key)
+            upload = bytes([int(header, 16)]) + data
+            self.assertEqual([hx(p) for p in protocol.multi_packets(upload)], want, key)
 
     def test_encryption(self) -> None:
         plain = protocol.frame(ProType.WRITE, 1, b"\x01")
@@ -96,17 +103,17 @@ class GoldenFrames(unittest.TestCase):
 
     def test_scene_uploads_and_select(self) -> None:
         for name in ("Aurora", "Rainbow", "Wave", "Thunderstorm", "Sunset Glow", "Deep sea"):
-            sent = scenes.scene_frames(scenes.find(name))
+            sent = scenes.scene_frames(_scene(name))
             self.assertEqual([hx(f) for f in (*sent.packets, sent.select)], GOLDEN["scene"][name], name)
 
     def test_scene_speed_levels(self) -> None:
-        wave = scenes.find("Wave")
+        wave = _scene("Wave")
         for level in SpeedLevel:
             sent = scenes.scene_frames(wave, level)
             self.assertEqual([hx(f) for f in (*sent.packets, sent.select)], GOLDEN["scene"][f"Wave|speed{int(level)}"])
 
     def test_wave_blob_and_speed_bytes(self) -> None:
-        wave = scenes.find("Wave")
+        wave = _scene("Wave")
         self.assertEqual(hx(wave.blob), GOLDEN["speed"]["blob"])
         assert wave.speed is not None
         for level in SpeedLevel:

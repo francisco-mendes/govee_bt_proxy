@@ -1,0 +1,14 @@
+{
+  "features": {
+    "ghcr.io/devcontainers/features/common-utils:2": {
+      "version": "2.7.1",
+      "resolved": "ghcr.io/devcontainers/features/common-utils@sha256:e76a6a8a35d1ad824daad1540725e0ec9f8ed2dc00d2850e990a9830013c7d08",
+      "integrity": "sha256:e76a6a8a35d1ad824daad1540725e0ec9f8ed2dc00d2850e990a9830013c7d08"
+    },
+    "ghcr.io/rio/features/chezmoi:1": {
+      "version": "1.1.1",
+      "resolved": "ghcr.io/rio/features/chezmoi@sha256:1a32b6f89dc8d631ef56dd538e81c06c0d473e6f0a399f9e629d7de4a473d15a",
+      "integrity": "sha256:1a32b6f89dc8d631ef56dd538e81c06c0d473e6f0a399f9e629d7de4a473d15a"
+    }
+  }
+}

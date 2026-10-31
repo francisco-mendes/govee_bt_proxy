@@ -22,7 +22,7 @@ SESSION_KEY_SIZE = 16
 
 MULTI_FIRST_MARKER = 1  # byte 2 of the first packet of an upload
 MULTI_COUNT_INDEX = 3  # byte 3 of the first packet: total packet count
-MULTI_HEADER_OFFSET = 4  # first packet: header bytes start here
+MULTI_DATA_OFFSET = 4  # first packet: upload data starts here
 MULTI_LAST_TAG = 0xFF  # byte 1 of the last packet
 MAX_PACKETS = 0xFF  # the packet count is one byte
 
@@ -121,21 +121,17 @@ def handshake(step: int) -> bytes:
     return encrypt(seal(buf), COMM_KEY)
 
 
-def multi_packets(command_header: bytes, data: bytes) -> list[bytes]:
-    """Split `data` into a 0xA3 upload that starts with `command_header`.
+def multi_packets(data: bytes) -> list[bytes]:
+    """Split an upload into 0xA3 packets. `data` is the whole upload, its first bytes included.
 
-    Packet 0 carries the packet count, the header and the first data bytes. Packets 1..n-2 carry 17 data
-    bytes each and are indexed from 1. The last packet is tagged 0xFF and carries the remainder.
+    Packet 0 carries the packet count and the first data bytes. Packets 1..n-2 carry 17 data bytes each and
+    are indexed from 1. The last packet is tagged 0xFF and carries the remainder.
     """
-    body = MULTI_HEADER_OFFSET + len(command_header)
-    if body >= CHECKSUM_INDEX:
-        raise ValueError(f"header of {len(command_header)} bytes does not fit in the first packet")
-    room = CHECKSUM_INDEX - body  # data bytes that fit in the first packet
+    room = CHECKSUM_INDEX - MULTI_DATA_OFFSET  # data bytes that fit in the first packet
     first = bytearray(FRAME_SIZE)
     first[0] = ProType.MULTI
     first[2] = MULTI_FIRST_MARKER
-    first[MULTI_HEADER_OFFSET:body] = command_header
-    first[body : body + min(room, len(data))] = data[:room]
+    first[MULTI_DATA_OFFSET : MULTI_DATA_OFFSET + min(room, len(data))] = data[:room]
     rest = data[room:]
     pieces = [rest[i : i + MAX_PAYLOAD] for i in range(0, len(rest), MAX_PAYLOAD)]
     tail = pieces.pop() if pieces else b""
