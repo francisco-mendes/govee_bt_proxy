@@ -68,6 +68,15 @@ Segment masks: bits 0..5 are the six ring segments, bits 6..13 the centre.
 The temperature frame ends in `FF FF FF`. That is not the mask `ALL`, and whether the two are
 equivalent on the lamp is unknown.
 
+Observed on L2: a temperature frame with the `CENTER` mask (`C0 3F 00`) turns the center warm white
+and switches the ring off. A `RING` colour frame sent afterwards relights the ring in that colour
+while the center stays warm white, so center temperature plus ring colour works as that two-frame
+sequence. The reverse differs: a temperature frame with the `RING` mask (`3F 00 00`) changes nothing
+visible on its own (whole-lamp green stayed green for 25 s); a following `CENTER` colour frame then
+shows both, the ring warm white and the center in the new colour. A `RING` colour frame with a scaled
+colour (white at 15 %) dims only the ring; the center keeps its brightness, so per-zone dimming works
+by scaling the colour.
+
 Solid ring effect: the DIY payload carries a fixed speed byte `32`. The solid effect takes no speed.
 
 Reads (proType `0xAA`): cmd `01` power, `04` brightness, `05` mode (payload byte 0 is `15` for colour or
