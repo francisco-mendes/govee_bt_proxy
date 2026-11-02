@@ -194,13 +194,19 @@ code that applies it; the byte position was found by matching the config values 
 Day and Night store exactly a level's values at those two bytes, and Stacking and Refresh stay close. The app's
 meaning of the pair as (first block, second block) was not read and is an assumption.
 
-Observed on lamps: Stacking at speed 0 and 2 on one lamp, three rounds each way, differs in speed on both the center
-and the ring. Forest was sent at all three levels on three lamps and was too hard to judge by eye.
+Observed on lamps (by eye): Stacking at speed 0 and 2 on one lamp, three rounds each way, differs in speed on both
+the center and the ring. Refresh at three levels on three lamps showed a clear difference. Day and Night, Light and
+Forest were inconclusive side by side and in a same-lamp A/B at 15 s. Forest on one lamp at 5 s per level, speed 0
+against speed 2 (bytes 10/15 against 40/70), four rounds: the center was visibly faster at level 2; on the ring it
+showed more effects, not clearly more speed. The scene seems to restart a second or so after each upload, which
+makes short A/B runs harder to judge.
 
-**Unverified:** the other 22 RGBIC scenes and the 6 other V5 scenes at the other levels; Forest, Refresh, Day and
-Night and Light speed. In the library data the stored blob equals level 1 for 25 of the 37 scenes. It equals level 0
-for Mars, Thanksgiving, Earth, Forest and Day and Night, level 2 for Energetic and Heartbeat, and none of the
-three for Ghost, Summer, Jack-o'-lantern, Stacking and Refresh.
+The six V5 scenes Cherry blossoms, Fall, Karst Cave, Ghost, Starry Sky and Mars were each shown at levels 0, 1 and 2
+on L1, L2 and L3: faster from level 0 to 2 on all six, with Mars hard to tell.
+
+**Unverified:** the 22 RGBIC scenes; Day and Night and Light speed. In the library data the stored blob equals level
+1 for 25 of the 37 scenes. It equals level 0 for Mars, Thanksgiving, Earth, Forest and Day and Night, level 2 for
+Energetic and Heartbeat, and none of the three for Ghost, Summer, Jack-o'-lantern, Stacking and Refresh.
 
 ## Zones: center and ring
 
@@ -233,14 +239,32 @@ shorter, and with no pause the phase remained. The flags frame `0,0,1` sent alon
 baseline, left the ring off. So the baseline is required, and no known frame sequence avoids the intermediate
 state. It is accepted as lamp behavior and left open: other flag triples were not tried.
 
+**Observed on L1** (by eye, 3 rounds each): from center only, the two-byte `33 36 00 00` (center off, see Research
+notes), then a ring color frame, showed both zones lit just like the baseline-plus-`0,0,1` path. So the two-byte
+center-off does not avoid the intermediate state. Which of the two frames lit the center again was not isolated.
+
 **Observed on L1, L3, L4** (by eye, one cycle per lamp, run twice): green, center only, ring only, both, red looked
 the same as on L2 on every lamp, including the intermediate "both" before ring only. So the table holds on all four
 lamps, and `1,1,1` sent after the baseline lit both zones.
 
-**Unverified:**
+**Observed on L1** (by eye; the lamp first got the baseline `1,1,1` and yellow, green, blue or red on the center and
+cyan, magenta, orange or green on the ring; then the baseline again and the triple, held 4 s, three sends each):
 
-- the other five flag triples, and `0,0,0`;
-- the zone behavior while a scene is playing.
+| triple (after the baseline) | seen |
+| --- | --- |
+| `0,0,0` | the center went off (on and off again every 4 s, as each round reset it) and the ring stayed lit |
+| `0,1,1` | no visible change, both zones stayed lit |
+| `1,0,1` | the ring went off and the center stayed lit |
+| `1,1,0` | no visible change, both zones stayed lit |
+
+Together with the L2 results above, every one of the eight triples (each sent right after the baseline) fits this
+rule: if flag1 is 1, both zones are lit; if flag1 is 0 and flag0 is 1, only the center is lit; if flag1 and flag0
+are 0, only the ring is lit; flag2 made no visible difference. It also fits the two-byte form of Research notes:
+`00 00` is flag0 = flag1 = 0, ring only. This is a hypothesis; the code still sends the verified triples only and
+names the flags by position.
+
+**Unverified:** that flag2 never matters, the rule on L2, L3 and L4 for the four new triples, and the zone behavior
+while a scene is playing.
 
 **No zone state can be read back.** The zone read `36` returns all zeros on every observation, and the MODE reply
 does not change with a zone frame. So a zone command is confirmed only as power on or off (see "Confirmation").
@@ -311,8 +335,12 @@ Beshelmek/govee_ble_lights and wez/govee2mqtt, and egold555/Govee-Reverse-Engine
   in-area move `[2]`, brightness `[3]`) from per-page arrays in the scene's speed config JSON, indexed by speed
   level. Only for sceneType 2 and 4. Implemented for sceneType 2; see "Speed". sceneType 4 is not sent.
 - **Command `0x36`.** The app's one use on the H601EF path ("close center" in night mode) sends two-byte payloads,
-  inferred as `33 36 01 01` then `33 36 00 00`. Which byte is the center is not stated. Our three-flag form with the
-  baseline may be another form of the same command.
+  inferred as `33 36 01 01` then `33 36 00 00`. **Observed on L1** (by eye; lamp set to a colored center and ring by
+  the baseline `1,1,1` and two color frames, then the two-byte frame alone, three sends 8 s apart): `01 01` changed
+  nothing; `00 00` switched the center off and left the ring; `01 01` then `00 00` blinked the center on briefly,
+  then off. So `00 00` is the center-off form without a baseline. From an off state, alternating `00 00` and
+  `01 01` 4 s apart (3 rounds) made the center blink off and on every few seconds, which fits `01 01` = center on;
+  the on and off phases were not each confirmed separately. Only L1 was tried.
 - **DIY ring effects (`33 50`).** The 7.2.30 app has no such frame: its DIY frames use commands 3, 4, 9 and `0x57`,
   and the `KmpSubEffect*` classes the payload comments cite do not exist in that tree. The only source for `33 50` is
   steinseifers, who cite app 7.3.15 and report no visible change on their units. That agrees with what was observed
