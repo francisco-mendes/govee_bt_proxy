@@ -12,7 +12,7 @@ from govee_h601e import frames, protocol, scenes
 from govee_h601e.frames import RingEffect
 from govee_h601e.protocol import COMM_KEY, ProType
 from govee_h601e.scenes import bundled_library
-from govee_h601e.speed import apply_speed
+from govee_h601e.speed import apply_speed_v5
 from govee_h601e.values import DEFAULT_SPEED_BYTE, Kelvin, Percent, Rgb, SceneCode, Segments, SpeedByte, SpeedLevel, ZoneState
 
 
@@ -117,7 +117,7 @@ class GoldenFrames(unittest.TestCase):
         self.assertEqual(hx(wave.blob), GOLDEN["speed"]["blob"])
         assert wave.speed is not None
         for level in SpeedLevel:
-            self.assertEqual(hx(apply_speed(wave.blob, wave.speed, level)), GOLDEN["speed"][str(int(level))])
+            self.assertEqual(hx(apply_speed_v5(wave.blob, wave.speed, level)), GOLDEN["speed"][str(int(level))])
 
     def test_select_frame(self) -> None:
         code = GOLDEN["speed"]["code"]

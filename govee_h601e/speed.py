@@ -1,6 +1,7 @@
-"""Scene speed: rewrite the speed fields of a V5 scene blob (layout 0x0A). Pure.
+"""Scene speed: rewrite the speed fields of a scene blob that holds a list of effect pages. Pure.
 
-Blob layout: [layout][page count], then per page [length][page bytes]. A SpeedConfig gives, for each page,
+Two blob framings carry the same page layout. V5 (layout 0x0A): [layout][page count], then per page [length][page
+bytes]. RGBIC (sceneType 2): [page count], then per page [length][page bytes]. A SpeedConfig gives, for each page,
 one value per speed level (slow, default, fast) for each adjustable field.
 """
 
@@ -22,7 +23,8 @@ _COLOR_SPEED = 1
 _RGB_SIZE = 3
 _MOVE_IN_SPEED = 2  # within the 3-byte in-area move
 _MOVE_ALL_SPEED = 3 + 2  # within the 4-byte area move, which follows the in-area move
-_PAGES_START = 2
+_V5_COUNT_AT = 1
+_RGBIC_COUNT_AT = 0
 
 
 @dataclass(frozen=True)
@@ -49,13 +51,22 @@ class SpeedConfig:
     pages: tuple[PageSpeed, ...]
 
 
-def apply_speed(blob: bytes, config: SpeedConfig, level: SpeedLevel) -> bytes:
-    """Return `blob` with the speed fields set for `level`. Raises ValueError for any other layout."""
+def apply_speed_v5(blob: bytes, config: SpeedConfig, level: SpeedLevel) -> bytes:
+    """Return the V5 `blob` with the speed fields set for `level`. Raises ValueError for any other layout."""
     if blob[0] != V5_LAYOUT:
         raise ValueError(f"speed is only implemented for layout 0x{V5_LAYOUT:02x}, got 0x{blob[0]:02x}")
+    return _apply(blob, _V5_COUNT_AT, config, level)
+
+
+def apply_speed_rgbic(blob: bytes, config: SpeedConfig, level: SpeedLevel) -> bytes:
+    """Return the RGBIC `blob` (page count first) with the speed fields set for `level`."""
+    return _apply(blob, _RGBIC_COUNT_AT, config, level)
+
+
+def _apply(blob: bytes, count_at: int, config: SpeedConfig, level: SpeedLevel) -> bytes:
     out = bytearray(blob)
-    pos = _PAGES_START
-    for index in range(out[1]):
+    pos = count_at + 1
+    for index in range(out[count_at]):
         length = out[pos]
         start = pos + 1
         page_speed = next((entry for entry in config.pages if entry.page == index), None)

@@ -142,7 +142,7 @@ The library's `sceneType` decides the upload. The upload is the bytes that follo
 | sceneType | Layout byte | Upload | Status |
 | --- | --- | --- | --- |
 | 6 (V5) | `0x0A` (19 scenes) | the whole blob, unchanged | **verified** on lamps, with the sequence below |
-| 2 (RGBIC) | `01`..`05` (48 scenes) | header `02`, then the whole blob | **verified** by eye for Thunderstorm (layout `05`, L3) only; the other scenes of this type were not looked at |
+| 2 (RGBIC) | `01`..`05` (48 scenes) | header `02`, then the whole blob | **verified** by eye for Thunderstorm (layout `05`, L3), and for Siren, Candy Cane and Carnival at three speeds; the other scenes of this type were not looked at |
 | 5 | `0x50` (9 scenes) | command byte `58`, then the blob without its layout byte | **verified** by eye for all nine scenes. No speed |
 
 The select frame is `33 05 04 <code lo> <code hi> 00 00`.
@@ -166,14 +166,28 @@ Do not replace these pauses with a uniform gap. `programs.scene_program` is the 
 
 ### Speed
 
-`--speed 0|1|2` (slow, default, fast) rewrites speed fields in a layout `0x0A` blob from the library's speed
-config. The library offers speed for 41 scenes. Speed is applied only to the 7 that also use layout `0x0A`:
-Wave, Cherry blossoms, Fall, Karst Cave, Ghost, Starry Sky, Mars. The other speed-offering scenes are refused
-with `SceneError`.
+`--speed 0|1|2` (slow, default, fast) rewrites speed fields in the blob from the library's speed config. The
+library offers speed for 41 scenes. Speed is applied to the 32 whose blob has a known framing: the 7 V5 scenes with
+layout `0x0A` (Wave, Cherry blossoms, Fall, Karst Cave, Ghost, Starry Sky, Mars) and 25 of the 48 sceneType 2
+scenes. The 9 type-5 scenes that offer speed are refused with `SceneError`; their speed needs a separate parse.
 
-**Unverified:** that any speed level visibly changes a scene on a lamp. In the library data, for Wave, Cherry
-blossoms, Fall, Karst Cave and Starry Sky the stored blob equals the level-1 output. For Mars it equals level 0.
-For Ghost it equals none of the three.
+Both framings carry the same page layout, so one patcher serves both. A V5 blob is `[0x0A][page count]` then pages;
+an RGBIC blob is `[page count]` then pages; each page is `[length][page bytes]`. A page is: 5 header bytes
+(`[0]` area/order, `[1]` type, `[2..3]` range, `[4]` brightness flag), `[5]` brightness-effect count `n`, `n` six-byte
+brightness effects, a color block `[type][speed][duration][count][3*count RGB]`, a three-byte in-area move
+`[order][offset][speed]`, and a four-byte area move `[order][offset][speed][priority]`. The speed config patches one
+byte in each: brightness `[3]`, color `[1]`, in-area move `[2]`, area move `[2]`, taking the config's level-indexed
+value for that page index. This is `ParamsV2.parser` and `SceneSpeedM.g` in the app, which reserializes the parsed
+effects; patching the bytes in place gives the same result when nothing else changes.
+
+**Observed on lamps** (by eye, three lamps side by side, one level each): Siren (brightness speed), Candy Cane
+(in-area move and color) and Carnival (area move and color, brightness): a higher level is faster, and the
+level-to-level differences follow the config. Candy Cane's color speed is `244, 252, 252`, so default and fast look
+alike on the part it drives (the center, as seen). Carnival's color speed is `181, 181, 183`, nearly flat.
+
+**Unverified:** the other 22 RGBIC scenes and the 6 other V5 scenes at the other levels. In the library data the
+stored blob equals level 1 for 24 of the 32 scenes. It equals level 0 for Mars, Thanksgiving and Earth, level 2 for
+Energetic and Heartbeat, and none of the three for Ghost, Summer and Jack-o'-lantern.
 
 ## Zones: center and ring
 
@@ -282,7 +296,7 @@ Beshelmek/govee_ble_lights and wez/govee2mqtt, and egold555/Govee-Reverse-Engine
   sender in "Scenes". The MTU prefix the app may add was not needed.
 - **Type-2 scene speed.** `SceneSpeedM.g` rewrites one speed byte per effect block (color `[1]`, area move `[2]`,
   in-area move `[2]`, brightness `[3]`) from per-page arrays in the scene's speed config JSON, indexed by speed
-  level. Only for sceneType 2 and 4. The `ParamsV2` header layout was not fully read.
+  level. Only for sceneType 2 and 4. Implemented for sceneType 2; see "Speed". sceneType 4 is not sent.
 - **Command `0x36`.** The app's one use on the H601EF path ("close center" in night mode) sends two-byte payloads,
   inferred as `33 36 01 01` then `33 36 00 00`. Which byte is the center is not stated. Our three-flag form with the
   baseline may be another form of the same command.
