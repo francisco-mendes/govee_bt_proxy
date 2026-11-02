@@ -20,13 +20,23 @@ from typing import Any
 from .errors import SceneError
 from .frames import scene_select
 from .protocol import multi_packets
-from .speed import LEVEL_COUNT, V5_LAYOUT, Levels, PageSpeed, SpeedConfig, apply_speed_rgbic, apply_speed_v5
+from .speed import (
+    DIY_LAYOUT,
+    LEVEL_COUNT,
+    V5_LAYOUT,
+    DiySpeedConfig,
+    Levels,
+    PageSpeed,
+    SpeedConfig,
+    apply_speed_diy,
+    apply_speed_rgbic,
+    apply_speed_v5,
+)
 from .values import SceneCode, SpeedLevel
 
 BUNDLED_LIBRARY_NAME = "scenes.json"
 RGBIC_HEADER = 0x02
-DIY_LAYOUT = 0x50  # first byte of the type-5 blobs that have a sender
-DIY_COMMAND = 0x58  # replaces that byte in the upload (app: MultiDiyFixedDeviceController); seen working on all nine
+DIY_COMMAND = 0x58  # replaces the layout byte in the upload (app: MultiDiyFixedDeviceController); seen working on all nine
 
 
 class SceneType(enum.Enum):
@@ -42,7 +52,7 @@ class Scene:
     code: SceneCode
     scene_type: SceneType
     blob: bytes
-    speed: SpeedConfig | None  # None when the library does not offer speed for this scene
+    speed: SpeedConfig | DiySpeedConfig | None  # None when the library does not offer speed for this scene
 
     def __post_init__(self) -> None:
         if not isinstance(self.code, SceneCode):
@@ -60,9 +70,11 @@ class Scene:
     @property
     def speed_usable(self) -> bool:
         """Speed can be applied when configured and the blob is one of the framings that is implemented."""
-        if self.speed is None:
-            return False
-        return self.scene_type is SceneType.RGBIC or (self.scene_type is SceneType.V5 and self.layout == V5_LAYOUT)
+        if isinstance(self.speed, DiySpeedConfig):
+            return self.scene_type is SceneType.DIY_BLOB and self.layout == DIY_LAYOUT
+        if isinstance(self.speed, SpeedConfig):
+            return self.scene_type is SceneType.RGBIC or (self.scene_type is SceneType.V5 and self.layout == V5_LAYOUT)
+        return False
 
 
 @dataclass(frozen=True)
@@ -80,9 +92,11 @@ def _blob_with_speed(scene: Scene, speed: SpeedLevel | None) -> bytes:
         raise SceneError(f"scene {scene.label!r} does not support speed")
     if not scene.speed_usable:
         raise SceneError(
-            f"scene {scene.label!r}: speed is only available for sceneType RGBIC and V5 layout "
-            f"0x{V5_LAYOUT:02x}; this one is {scene.scene_type.name} with layout 0x{scene.layout:02x}"
+            f"scene {scene.label!r}: speed is not implemented for sceneType {scene.scene_type.name} "
+            f"with layout 0x{scene.layout:02x}"
         )
+    if isinstance(scene.speed, DiySpeedConfig):
+        return apply_speed_diy(scene.blob, scene.speed, speed)
     if scene.scene_type is SceneType.RGBIC:
         return apply_speed_rgbic(scene.blob, scene.speed, speed)
     return apply_speed_v5(scene.blob, scene.speed, speed)
@@ -118,6 +132,14 @@ def _levels(values: Any) -> Levels | None:
     return (values[0], values[1], values[2])
 
 
+def _parse_diy_speed(config_text: str) -> DiySpeedConfig | None:
+    """The per-level speed pairs of a type-5 config, or None when the config lists none (the app then offers no speed)."""
+    speeds = json.loads(config_text).get("speeds")
+    if not speeds:
+        return None
+    return DiySpeedConfig(tuple((pair[0], pair[1]) for pair in speeds))
+
+
 def _parse_speed(config_text: str) -> SpeedConfig:
     pages = tuple(
         PageSpeed(
@@ -145,7 +167,10 @@ def _scene_from_effect(
     info = effect.get("speedInfo") or {}
     config_text = info.get("config")
     try:
-        speed = _parse_speed(config_text) if info.get("supSpeed") and config_text else None
+        scene_type = SceneType(effect.get("sceneType"))
+        speed: SpeedConfig | DiySpeedConfig | None = None
+        if info.get("supSpeed") and config_text:
+            speed = _parse_diy_speed(config_text) if scene_type is SceneType.DIY_BLOB else _parse_speed(config_text)
         return Scene(
             label=label,
             category=category,

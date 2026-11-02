@@ -143,7 +143,7 @@ The library's `sceneType` decides the upload. The upload is the bytes that follo
 | --- | --- | --- | --- |
 | 6 (V5) | `0x0A` (19 scenes) | the whole blob, unchanged | **verified** on lamps, with the sequence below |
 | 2 (RGBIC) | `01`..`05` (48 scenes) | header `02`, then the whole blob | **verified** by eye for Thunderstorm (layout `05`, L3), and for Siren, Candy Cane and Carnival at three speeds; the other scenes of this type were not looked at |
-| 5 | `0x50` (9 scenes) | command byte `58`, then the blob without its layout byte | **verified** by eye for all nine scenes. No speed |
+| 5 | `0x50` (9 scenes) | command byte `58`, then the blob without its layout byte | **verified** by eye for all nine scenes; speed for five of them, see "Speed" |
 
 The select frame is `33 05 04 <code lo> <code hi> 00 00`.
 
@@ -167,9 +167,11 @@ Do not replace these pauses with a uniform gap. `programs.scene_program` is the 
 ### Speed
 
 `--speed 0|1|2` (slow, default, fast) rewrites speed fields in the blob from the library's speed config. The
-library offers speed for 41 scenes. Speed is applied to the 32 whose blob has a known framing: the 7 V5 scenes with
-layout `0x0A` (Wave, Cherry blossoms, Fall, Karst Cave, Ghost, Starry Sky, Mars) and 25 of the 48 sceneType 2
-scenes. The 9 type-5 scenes that offer speed are refused with `SceneError`; their speed needs a separate parse.
+library offers speed for 41 scenes. Speed is applied to 37 of them: the 7 V5 scenes with layout `0x0A` (Wave,
+Cherry blossoms, Fall, Karst Cave, Ghost, Starry Sky, Mars), 25 of the 48 sceneType 2 scenes, and 5 of the 9 type-5
+scenes (Forest, Stacking, Refresh, Day and Night, Light). The other 4 type-5 scenes (Christmas Bell B, Spin, Windmill,
+Mysterious) are flagged as speed-capable but their config is `{}`, with no speed values; the app shows no speed
+control for such a scene, and `--speed` is refused with "does not support speed".
 
 Both framings carry the same page layout, so one patcher serves both. A V5 blob is `[0x0A][page count]` then pages;
 an RGBIC blob is `[page count]` then pages; each page is `[length][page bytes]`. A page is: 5 header bytes
@@ -185,9 +187,20 @@ effects; patching the bytes in place gives the same result when nothing else cha
 level-to-level differences follow the config. Candy Cane's color speed is `244, 252, 252`, so default and fast look
 alike on the part it drives (the center, as seen). Carnival's color speed is `181, 181, 183`, nearly flat.
 
-**Unverified:** the other 22 RGBIC scenes and the 6 other V5 scenes at the other levels. In the library data the
-stored blob equals level 1 for 24 of the 32 scenes. It equals level 0 for Mars, Thanksgiving and Earth, level 2 for
-Energetic and Heartbeat, and none of the three for Ghost, Summer and Jack-o'-lantern.
+**Type-5 blobs** have a third framing: `[0x50][length lo][length hi]`, then two blocks of `[length][body][trailer]`.
+The speed is `body[3]` of each block, and the config is `{"defSpeedIndex":n,"speeds":[[a,b],[c,d],[e,f]]}`: one
+`[first block, second block]` pair per level. This is the app's `SpeedInfoH601EF` shape. The decompiled app has no
+code that applies it; the byte position was found by matching the config values to the blob. Forest, Light and
+Day and Night store exactly a level's values at those two bytes, and Stacking and Refresh stay close. The app's
+meaning of the pair as (first block, second block) was not read and is an assumption.
+
+Observed on lamps: Stacking at speed 0 and 2 on one lamp, three rounds each way, differs in speed on both the center
+and the ring. Forest was sent at all three levels on three lamps and was too hard to judge by eye.
+
+**Unverified:** the other 22 RGBIC scenes and the 6 other V5 scenes at the other levels; Forest, Refresh, Day and
+Night and Light speed. In the library data the stored blob equals level 1 for 25 of the 37 scenes. It equals level 0
+for Mars, Thanksgiving, Earth, Forest and Day and Night, level 2 for Energetic and Heartbeat, and none of the
+three for Ghost, Summer, Jack-o'-lantern, Stacking and Refresh.
 
 ## Zones: center and ring
 
