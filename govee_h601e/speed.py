@@ -3,6 +3,10 @@
 Two blob framings carry the same page layout. V5 (layout 0x0A): [layout][page count], then per page [length][page
 bytes]. RGBIC (sceneType 2): [page count], then per page [length][page bytes]. A SpeedConfig gives, for each page,
 one value per speed level (slow, default, fast) for each adjustable field.
+
+A third framing, the type-5 DIY blob (layout 0x50), is `[0x50][length lo][length hi]` then two blocks of
+`[length][body][trailer]`. Byte 3 of each block's body is that block's speed. A DiySpeedConfig gives, for each
+level, one value per block.
 """
 
 from dataclasses import dataclass
@@ -10,6 +14,7 @@ from dataclasses import dataclass
 from .values import SpeedLevel, in_range
 
 V5_LAYOUT = 0x0A  # first byte of the V5 blobs that speed can be applied to
+DIY_LAYOUT = 0x50  # first byte of the type-5 blobs that have a sender
 LEVEL_COUNT = len(SpeedLevel)
 Levels = tuple[int, int, int]
 
@@ -25,6 +30,9 @@ _MOVE_IN_SPEED = 2  # within the 3-byte in-area move
 _MOVE_ALL_SPEED = 3 + 2  # within the 4-byte area move, which follows the in-area move
 _V5_COUNT_AT = 1
 _RGBIC_COUNT_AT = 0
+_DIY_BLOCKS_START = 3
+_DIY_BODY_SPEED = 3
+_DIY_BLOCK_COUNT = 2
 
 
 @dataclass(frozen=True)
@@ -49,6 +57,37 @@ class PageSpeed:
 @dataclass(frozen=True)
 class SpeedConfig:
     pages: tuple[PageSpeed, ...]
+
+
+@dataclass(frozen=True)
+class DiySpeedConfig:
+    """Per speed level, the speed byte of the first and of the second block of a type-5 blob."""
+
+    levels: tuple[tuple[int, int], ...]
+
+    def __post_init__(self) -> None:
+        if len(self.levels) != LEVEL_COUNT:
+            raise ValueError(f"expected {LEVEL_COUNT} speed levels, got {len(self.levels)}")
+        for pair in self.levels:
+            if len(pair) != _DIY_BLOCK_COUNT:
+                raise ValueError(f"each level needs {_DIY_BLOCK_COUNT} speed values, got {pair!r}")
+            for value in pair:
+                in_range("speed value", value, 0, 255)
+
+
+def apply_speed_diy(blob: bytes, config: DiySpeedConfig, level: SpeedLevel) -> bytes:
+    """Return the type-5 `blob` with the speed byte of both blocks set for `level`. Raises ValueError for any
+    other layout or a blob that does not hold two well-formed blocks."""
+    if blob[0] != DIY_LAYOUT:
+        raise ValueError(f"diy speed is only implemented for layout 0x{DIY_LAYOUT:02x}, got 0x{blob[0]:02x}")
+    out = bytearray(blob)
+    pos = _DIY_BLOCKS_START
+    for value in config.levels[level]:
+        if pos >= len(out) or out[pos] <= _DIY_BODY_SPEED or pos + out[pos] + 2 > len(out):
+            raise ValueError(f"diy blob block at byte {pos} is malformed")
+        out[pos + 1 + _DIY_BODY_SPEED] = value
+        pos += out[pos] + 2
+    return bytes(out)
 
 
 def apply_speed_v5(blob: bytes, config: SpeedConfig, level: SpeedLevel) -> bytes:

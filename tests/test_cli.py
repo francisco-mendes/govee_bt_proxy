@@ -275,7 +275,7 @@ class ParsingAndUsage(unittest.TestCase):
         lines = out.getvalue().splitlines()
         self.assertEqual(len(lines), 76)
         speed_lines = [line for line in lines if line.endswith(" speed")]
-        self.assertEqual(len(speed_lines), 32)
+        self.assertEqual(len(speed_lines), 37)
         self.assertTrue(any(" Wave " in line for line in speed_lines))
 
 

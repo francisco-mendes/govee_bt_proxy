@@ -241,4 +241,9 @@ GOLDEN = {'frame': {'empty_33_01': '3301000000000000000000000000000000000032',
                'Earth': ['8d9c1ec4db4e7e33', 'ca908d9cf31e4657', '1316da10a1ae7d69'],
                'Meteor': ['abfa76a75e0b3143', '190707f05762c536', '23a979c4b59c1914'],
                'Energetic': ['e000f0ce1331e60c', '7a158a111a2502cc', 'bf661d2e7e61d815'],
-               'Heartbeat': ['0bc037d1e389f542', '54cb99d917061a03', 'c3c25c1583c03d87']}}
+               'Heartbeat': ['0bc037d1e389f542', '54cb99d917061a03', 'c3c25c1583c03d87'],
+               'Forest': ['9c29ccf46261668d', 'a2c7af39d1ac20a0', '1d89dc2a5e45e8a4'],
+               'Stacking': ['2b46202af9a54bb9', '47d5ee48b61c09bc', 'fffd70c0ad1ed3b1'],
+               'Refresh': ['2eb24dddf70b1ca6', 'fcb9521af32d3f76', '0e243e1c6ec38082'],
+               'Day and Night': ['9d8bc4df70ad5334', 'badfdc42392dc75b', '54799186076f1fe1'],
+               'Light': ['55f0f7a7efdef8d2', 'b1d59f6c2714952e', '0c3bd433e79cc5bd']}}
