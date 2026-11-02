@@ -26,7 +26,7 @@ from .values import SceneCode, SpeedLevel
 BUNDLED_LIBRARY_NAME = "scenes.json"
 RGBIC_HEADER = 0x02
 DIY_LAYOUT = 0x50  # first byte of the type-5 blobs that have a sender
-DIY_COMMAND = 0x58  # replaces that byte in the upload (app: MultiDiyFixedDeviceController); seen working for Forest
+DIY_COMMAND = 0x58  # replaces that byte in the upload (app: MultiDiyFixedDeviceController); seen working on all nine
 
 
 class SceneType(enum.Enum):
