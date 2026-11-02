@@ -12,20 +12,16 @@ from golden_data import GOLDEN
 from govee_h601e import scenes
 from govee_h601e.errors import SceneError
 from govee_h601e.protocol import multi_packets
-from govee_h601e.scenes import Scene, SceneCode, SceneType, bundled_library, find, parse_library, read_library
-from govee_h601e.speed import DiySpeedConfig, PageSpeed, SpeedConfig, apply_speed_diy, apply_speed_rgbic, apply_speed_v5
+from govee_h601e.scenes import Scene, SceneCode, SceneType, bundled_library, find, parse_library, read_library, scene_blob
+from govee_h601e.speed import DiySpeedConfig, PageSpeed, SpeedConfig, apply_speed_diy
 from govee_h601e.values import SpeedLevel
 
 V5_SPEED_LABELS = {"Wave", "Cherry blossoms", "Fall", "Karst Cave", "Ghost", "Starry Sky", "Mars"}
 DIY_SPEED_LABELS = {"Forest", "Stacking", "Refresh", "Day and Night", "Light"}
 
 
-def _with_speed(scene: Scene, level: SpeedLevel) -> bytes:
-    if isinstance(scene.speed, DiySpeedConfig):
-        return apply_speed_diy(scene.blob, scene.speed, level)
-    assert scene.speed is not None
-    apply = apply_speed_rgbic if scene.scene_type is SceneType.RGBIC else apply_speed_v5
-    return apply(scene.blob, scene.speed, level)
+def _one_page_config() -> SpeedConfig:
+    return SpeedConfig((PageSpeed(page=0, color=(1, 2, 3), move_in=None, move_all=None, brightness=()),))
 
 
 def _document(effect: dict) -> str:  # type: ignore[type-arg]
@@ -74,7 +70,7 @@ class WholeLibrary(unittest.TestCase):
         for scene in bundled_library():
             if not scene.speed_usable:
                 continue
-            blobs = [_with_speed(scene, level) for level in SpeedLevel]
+            blobs = [scene_blob(scene, level) for level in SpeedLevel]
             self.assertEqual(len(set(blobs)), 3, scene.label)
             self.assertTrue(all(len(blob) == len(scene.blob) for blob in blobs), scene.label)
             digests = [hashlib.sha256(blob).hexdigest()[:16] for blob in blobs]
@@ -85,7 +81,7 @@ class WholeLibrary(unittest.TestCase):
         stored: dict[str, set[int]] = {}
         for scene in bundled_library():
             if scene.speed_usable:
-                stored[scene.label] = {int(level) for level in SpeedLevel if _with_speed(scene, level) == scene.blob}
+                stored[scene.label] = {int(level) for level in SpeedLevel if scene_blob(scene, level) == scene.blob}
         level_one = {label for label, levels in stored.items() if levels == {1}}
         self.assertEqual(len(level_one), 25)
         self.assertEqual(
@@ -102,8 +98,8 @@ class WholeLibrary(unittest.TestCase):
         # Forest: block bodies start at bytes 4 and 31 of the 63-byte blob; byte 3 of each body is the speed.
         forest = find(bundled_library(), "Forest")
         self.assertEqual((forest.blob[7], forest.blob[34]), (10, 15))
-        for level, want in ((SpeedLevel.SLOW, (10, 15)), (SpeedLevel.DEFAULT, (30, 40)), (SpeedLevel.FAST, (40, 70))):
-            got = _with_speed(forest, level)
+        for level, want in ((SpeedLevel.SLOW, (10, 15)), (SpeedLevel.MEDIUM, (30, 40)), (SpeedLevel.FAST, (40, 70))):
+            got = scene_blob(forest, level)
             self.assertEqual((got[7], got[34]), want, level)
             untouched = [i for i in range(len(got)) if i not in (7, 34)]
             self.assertEqual([got[i] for i in untouched], [forest.blob[i] for i in untouched], level)
@@ -111,7 +107,7 @@ class WholeLibrary(unittest.TestCase):
     def test_diy_speed_is_sent_in_the_command_byte_framing(self) -> None:
         forest = find(bundled_library(), "Forest")
         sent = scenes.scene_frames(forest, SpeedLevel.FAST)
-        self.assertEqual(sent.packets, tuple(multi_packets(b"\x58" + _with_speed(forest, SpeedLevel.FAST)[1:])))
+        self.assertEqual(sent.packets, tuple(multi_packets(b"\x58" + scene_blob(forest, SpeedLevel.FAST)[1:])))
 
     def test_rgbic_speed_touches_exactly_the_configured_bytes(self) -> None:
         # Summer: page 0 sets the in-area move speed (byte 29), page 1 the color speed (byte 48).
@@ -119,10 +115,10 @@ class WholeLibrary(unittest.TestCase):
         self.assertEqual(summer.blob[29], 0xF2)
         for level, want in (
             (SpeedLevel.SLOW, (0xC9, 0xED)),
-            (SpeedLevel.DEFAULT, (0xF2, 0xED)),
+            (SpeedLevel.MEDIUM, (0xF2, 0xED)),
             (SpeedLevel.FAST, (0xFC, 0xF7)),
         ):
-            got = _with_speed(summer, level)
+            got = scene_blob(summer, level)
             self.assertEqual((got[29], got[48]), want, level)
             untouched = [i for i in range(len(got)) if i not in (29, 48)]
             self.assertEqual([got[i] for i in untouched], [summer.blob[i] for i in untouched], level)
@@ -133,15 +129,44 @@ class SpeedRefusals(unittest.TestCase):
         with self.assertRaisesRegex(SceneError, "does not support speed"):
             scenes.scene_frames(find(bundled_library(), "Deep sea"), SpeedLevel.FAST)
 
-    def test_speed_on_an_unsupported_framing_is_refused_with_the_type_and_layout(self) -> None:
-        odd = Scene("Odd", "x", SceneCode(9), SceneType.DIY_BLOB, b"\x50\x00\x00", SpeedConfig(()))
-        with self.assertRaisesRegex(SceneError, "not implemented for sceneType DIY_BLOB with layout 0x50"):
+    def test_speed_on_a_scene_without_a_sender_is_refused_with_the_type_and_layout(self) -> None:
+        odd = Scene("Odd", "x", SceneCode(9), SceneType.DIY_BLOB, b"\x51\x00\x00", DiySpeedConfig(((1, 2, 3), (4, 5, 6))))
+        self.assertFalse(odd.speed_usable)
+        with self.assertRaisesRegex(SceneError, "sceneType DIY_BLOB with layout 0x51 has no known sender"):
             scenes.scene_frames(odd, SpeedLevel.FAST)
 
-    def test_a_malformed_diy_blob_is_refused_rather_than_patched_out_of_bounds(self) -> None:
-        config = DiySpeedConfig(((1, 2), (3, 4), (5, 6)))
-        with self.assertRaisesRegex(ValueError, "malformed"):
-            apply_speed_diy(b"\x50\x05\x00\x09\x00\x01\x02", config, SpeedLevel.SLOW)
+    def test_a_blob_that_the_speed_cannot_be_applied_to_is_a_scene_error(self) -> None:
+        config = DiySpeedConfig(((1, 2, 3), (4, 5, 6)))
+        for blob in (b"\x50\x05\x00\x09\x00\x01\x02", b"\x50\x00\x00\x02\xaa\xbb\x00", b"\x50\x00\x00"):
+            with self.subTest(blob=blob), self.assertRaisesRegex(SceneError, "'Odd'.*cannot be applied"):
+                scenes.scene_frames(Scene("Odd", "x", SceneCode(9), SceneType.DIY_BLOB, blob, config), SpeedLevel.FAST)
+
+    def test_a_page_blob_that_the_speed_cannot_be_applied_to_is_a_scene_error(self) -> None:
+        config = _one_page_config()
+        for scene_type, blob in (
+            (SceneType.RGBIC, b"\x05"),
+            (SceneType.RGBIC, b"\x01\x09\x00"),
+            (SceneType.RGBIC, b"\x01\x03\x00\x00\x00"),
+            (SceneType.V5, b"\x0a"),
+            (SceneType.V5, b"\x0a\x01\x09\x00"),
+            (SceneType.RGBIC, b"\x01\x40" + bytes(16)),
+        ):
+            odd = Scene("Odd", "x", SceneCode(9), scene_type, blob, config)
+            with self.subTest(type=scene_type, blob=blob), self.assertRaisesRegex(SceneError, "'Odd'.*cannot be applied"):
+                scenes.scene_frames(odd, SpeedLevel.FAST)
+
+    def test_speed_on_a_v5_scene_with_another_layout_is_refused(self) -> None:
+        odd = Scene("Odd", "x", SceneCode(9), SceneType.V5, b"\x0b\x00", _one_page_config())
+        self.assertFalse(odd.speed_usable)
+        with self.assertRaisesRegex(SceneError, "sceneType V5 with layout 0x0b has no known sender"):
+            scene_blob(odd, SpeedLevel.FAST)
+
+    def test_diy_speed_refuses_a_block_too_short_to_hold_a_speed_byte(self) -> None:
+        config = DiySpeedConfig(((1, 2, 3), (4, 5, 6)))
+        for length in (0, 1, 2, 3):
+            blob = b"\x50\x00\x00" + bytes((length,)) + bytes(length + 1) + b"\x00" * 6
+            with self.subTest(length=length), self.assertRaisesRegex(ValueError, "malformed"):
+                apply_speed_diy(blob, config, SpeedLevel.SLOW)
 
     def test_speed_changes_the_upload_of_a_usable_scene(self) -> None:
         wave = find(bundled_library(), "Wave")
@@ -195,11 +220,76 @@ class LoadErrors(unittest.TestCase):
         with self.assertRaisesRegex(SceneError, "malformed"):
             parse_library(_document(_effect(sceneType=9)))
 
-    def test_non_object_speed_entries_are_ignored(self) -> None:
+    def test_non_object_speed_entries_are_refused_at_load(self) -> None:
         config = json.dumps(["text", {"page": 0, "color": [1, 2, 3]}])
+        with self.assertRaisesRegex(SceneError, "malformed"):
+            parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": config})))
+
+    def test_a_config_without_pages_means_no_speed(self) -> None:
+        (scene,) = parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": "[]"})))
+        self.assertIsNone(scene.speed)
+
+    def test_diy_speed_config_is_checked_at_load(self) -> None:
+        for bad in (
+            {"speeds": [[1], [2], [3]]},
+            {"speeds": [[1, 2, 3], [4, 5, 6], [7, 8, 9]]},
+            {"speeds": "abc"},
+            {"speeds": [[1, 2], [3, 4]]},
+            {"speeds": [[1, 2], [3, 4], [5, 300]]},
+            [1, 2],
+        ):
+            with self.subTest(config=bad), self.assertRaisesRegex(SceneError, "'Bad'.*malformed"):
+                parse_library(_document(_effect(sceneType=5, speedInfo={"supSpeed": True, "config": json.dumps(bad)})))
+
+    def test_diy_speed_config_without_speeds_means_no_speed(self) -> None:
+        (scene,) = parse_library(_document(_effect(sceneType=5, speedInfo={"supSpeed": True, "config": "{}"})))
+        self.assertIsNone(scene.speed)
+
+    def test_diy_speeds_are_read_per_block(self) -> None:
+        config = json.dumps({"speeds": [[1, 2], [3, 4], [5, 6]]})
+        (scene,) = parse_library(_document(_effect(sceneType=5, speedInfo={"supSpeed": True, "config": config})))
+        self.assertEqual(scene.speed, DiySpeedConfig(((1, 3, 5), (2, 4, 6))))
+
+    def test_a_speed_config_of_the_wrong_kind_for_the_scene_type_is_refused(self) -> None:
+        with self.assertRaises(TypeError):
+            Scene("Odd", "x", SceneCode(9), SceneType.DIY_BLOB, b"\x50\x00\x00", _one_page_config())
+        with self.assertRaises(TypeError):
+            Scene("Odd", "x", SceneCode(9), SceneType.V5, b"\x0a\x00", DiySpeedConfig(((1, 2, 3), (4, 5, 6))))
+
+    def test_a_page_entry_without_a_page_index_is_refused_at_load(self) -> None:
+        config = json.dumps([{"color": [1, 2, 3]}])
+        with self.assertRaisesRegex(SceneError, "'Bad'.*malformed"):
+            parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": config})))
+
+    def test_falsy_values_that_are_not_an_absent_field_are_refused_at_load(self) -> None:
+        for config, scene_type in (
+            ([{"page": 0, "color": 0}], 6),
+            ([{"page": 0, "color": ""}], 6),
+            ([{"page": 0, "bright": "abc"}], 6),
+            ([{"page": 0, "bright": [5]}], 6),
+            ({"speeds": 0}, 5),
+            ({"speeds": ""}, 5),
+        ):
+            info = {"supSpeed": True, "config": json.dumps(config)}
+            with self.subTest(config=config), self.assertRaisesRegex(SceneError, "'Bad'.*malformed"):
+                parse_library(_document(_effect(sceneType=scene_type, speedInfo=info)))
+
+    def test_empty_page_fields_mean_the_field_is_not_adjustable(self) -> None:
+        config = json.dumps([{"page": 0, "color": [], "moveIn": None, "moveAll": [1, 2, 3]}])
         (scene,) = parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": config})))
-        assert scene.speed is not None
-        self.assertEqual(len(scene.speed.pages), 1)
+        assert isinstance(scene.speed, SpeedConfig)
+        (page,) = scene.speed.pages
+        self.assertEqual((page.color, page.move_in, page.move_all), (None, None, (1, 2, 3)))
+
+    def test_a_speed_config_needs_a_page(self) -> None:
+        with self.assertRaises(ValueError):
+            SpeedConfig(())
+        with self.assertRaises(ValueError):
+            DiySpeedConfig(((1, 2, 3),))
+
+    def test_a_page_list_that_is_an_object_is_refused_at_load(self) -> None:
+        with self.assertRaisesRegex(SceneError, "'Bad'.*malformed"):
+            parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": "{}"})))
 
     def test_empty_blob_is_refused(self) -> None:
         with self.assertRaises(ValueError):

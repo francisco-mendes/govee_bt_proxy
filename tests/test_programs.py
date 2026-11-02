@@ -12,7 +12,7 @@ import unittest
 import support  # noqa: F401
 from support import FakeLamp, fast_session, fast_timing
 from govee_h601e import frames, programs
-from govee_h601e.errors import NoReplyError, NotConfirmedError, SceneError
+from govee_h601e.errors import NoReplyError, NotConfirmedError, ReplyError, SceneError
 from govee_h601e.frames import Command, RingEffect, SubMode, power, read
 from govee_h601e.programs import (
     BASELINE_SETTLE,
@@ -210,7 +210,7 @@ class ConfirmationRules(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NotConfirmedError) as caught:
             await _run(programs.color_program(Rgb(1, 2, 3)), lamp)
         self.assertIn("unreadable reply 0a0000", str(caught.exception))
-        self.assertIsInstance(caught.exception.__cause__, ValueError)
+        self.assertIsInstance(caught.exception.__cause__, ReplyError)
 
     async def test_undecodable_power_reply_is_a_not_confirmed_error(self) -> None:
         lamp = FakeLamp(read_payloads={Command.POWER: bytes((7,))})

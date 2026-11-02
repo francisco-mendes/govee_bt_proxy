@@ -37,7 +37,7 @@ class Rejected:
     message: str
 
 
-Reply = LampReply | Rejected
+ServerReply = LampReply | Rejected
 
 
 def _line(document: dict[str, Any]) -> bytes:
@@ -65,13 +65,13 @@ def decode_request(line: bytes) -> Request:
     return Request(tuple(arguments))
 
 
-def encode_reply(reply: Reply) -> bytes:
+def encode_reply(reply: ServerReply) -> bytes:
     if isinstance(reply, Rejected):
         return _line({"rejected": reply.message})
     return _line({"lamp": reply.lamp, "reason": reply.reason})
 
 
-def decode_reply(line: bytes) -> Reply:
+def decode_reply(line: bytes) -> ServerReply:
     document = _document(line)
     if "rejected" in document:
         message = document["rejected"]

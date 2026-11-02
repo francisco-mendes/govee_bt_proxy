@@ -13,7 +13,7 @@ from typing import Any, Protocol, Self
 
 from bleak.exc import BleakError
 
-from .errors import HandshakeError, NoReplyError
+from .errors import HandshakeError, NoReplyError, ReplyError
 from .protocol import (
     COMM_KEY,
     NOTIFY_UUID,
@@ -21,7 +21,6 @@ from .protocol import (
     WRITE_UUID,
     ProType,
     Reply,
-    decrypt,
     encrypt,
     handshake,
     header,
@@ -102,8 +101,8 @@ def _describe(key: ReplyKey) -> str:
 
 def _decode(raw: bytes, key: bytes) -> Reply | None:
     try:
-        return Reply.parse(decrypt(raw, key))
-    except ValueError:
+        return Reply.from_wire(raw, key)
+    except ReplyError:
         return None
 
 

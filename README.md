@@ -78,7 +78,7 @@ The scene library ships inside the package, at `govee_h601e/data/scenes.json`.
 | `zone` | `CENTER RING` (each 0 or 1) | switch the zones on or off; both 0 is power off |
 | `fx solid` | `R G B` | solid ring color; takes no speed |
 | `fx breathe`, `fx strobe`, `fx chase`, `fx gradient` | `R G B [--speed 0..255]` | built-in ring effect |
-| `scene` | `NAME... [--speed 0..2]` | library scene by name, case-insensitive, spaces allowed; speed 0 slow, 1 default, 2 fast |
+| `scene` | `NAME... [--speed 0..2]` | library scene by name, case-insensitive, spaces allowed; speed 0 slow, 1 medium, 2 fast |
 | `anim breathe`, `anim chase` | `R G B SECS PERIOD` | software ring animation in one color |
 | `anim rainbow` | `SECS PERIOD` | software rainbow that rotates around the ring |
 | `scenes` | | list the bundled scenes; needs no target and does not connect |
@@ -169,4 +169,3 @@ without judgment.
 
 `pyproject.toml` declares the package, its dependencies and the console scripts `govee-h601e` (`govee_h601e.cli:main`)
 and `govee-h601e-server` (`govee_h601e.server:main`).
-`govee.py` is not part of this package and was left unchanged.

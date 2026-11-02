@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .errors import NotConfirmedError
+from .errors import NotConfirmedError, ReplyError
 from .frames import (
     Command,
     ColorMode,
@@ -62,11 +62,9 @@ _CHASE_LEVELS = (1, 0.5, 0.2, 0.05, 0.02, 0.02)
 _RING_SEGMENTS = 6
 _COLOR_CHECKED_MASKS = (Segments.ALL, Segments.RING)
 
-T = Any  # the decoded type of a check; a check's `accept` narrows it
-
 
 @dataclass(frozen=True)
-class Readback:
+class Readback[T]:
     """Read `cmd` after the frames. The decoded answer must satisfy `accept`, or the program raises NotConfirmedError."""
 
     what: str
@@ -84,7 +82,7 @@ class Answer:
     decode: Callable[[Reply], object]
 
 
-Check = Readback | Answer
+Check = Readback[Any] | Answer
 
 
 async def confirm(session: Session, check: Check) -> None:
@@ -92,25 +90,25 @@ async def confirm(session: Session, check: Check) -> None:
     reply = await session.request(read(check.cmd))
     try:
         actual = check.decode(reply)
-    except ValueError as exc:
+    except ReplyError as exc:
         raise NotConfirmedError(f"{check.what}: unreadable reply {reply.payload[:3].hex()} ({exc})") from exc
     if isinstance(check, Readback) and not check.accept(actual):
         raise NotConfirmedError(f"{check.what}: the lamp reports {actual}")
 
 
-def power_check(on: bool) -> Readback:
+def power_check(on: bool) -> Readback[bool]:
     """Power state. Proves the power frame took effect when the lamp was in the other state."""
     return Readback(f"power {'on' if on else 'off'}", Command.POWER, power_state, lambda state: state == on)
 
 
-def brightness_check(percent: Percent) -> Readback:
+def brightness_check(percent: Percent) -> Readback[Percent]:
     """Brightness. Proves the brightness frame took effect when the lamp was at another value."""
     return Readback(
         f"brightness {percent.value}%", Command.BRIGHTNESS, brightness_of, lambda value: value == percent
     )
 
 
-def color_check(segments: Segments) -> Readback:
+def color_check(segments: Segments) -> Readback[ModeState]:
     """Color mode with a zero temperature field: the mode after an ALL or RING color (observed on L2).
 
     It proves the lamp is in color mode, not temperature or scene mode. It does not prove the color: one color
@@ -126,7 +124,7 @@ def color_check(segments: Segments) -> Readback:
     )
 
 
-def color_submode_check() -> Readback:
+def color_submode_check() -> Readback[ModeState]:
     """Color submode with any temperature field. Proves only the submode: temperature frames also report it.
 
     Used for animations (their frames take segment masks that were not observed) and for the two-frame sequences,
@@ -135,18 +133,19 @@ def color_submode_check() -> Readback:
     return Readback("color mode", Command.MODE, mode_state, lambda mode: isinstance(mode, ColorMode))
 
 
-def temperature_check(kelvin: Kelvin) -> Readback:
+def temperature_check(kelvin: Kelvin) -> Readback[ModeState]:
     """Color mode with the exact kelvin sent (after rounding to the step). Proves that temperature, not color."""
-    expected = ColorMode(rounded_kelvin(kelvin))
+    rounded = rounded_kelvin(kelvin)
+    expected = ColorMode(rounded)
     return Readback(
-        f"temperature {expected.kelvin.value} K",  # type: ignore[union-attr]
+        f"temperature {rounded.value} K",
         Command.MODE,
         mode_state,
         lambda mode: mode == expected,
     )
 
 
-def scene_check(scene: Scene) -> Readback:
+def scene_check(scene: Scene) -> Readback[ModeState]:
     """Scene mode with the scene's code. Proves the scene named by its code was selected, not another scene."""
     expected = SceneMode(scene.code)
     return Readback(f"scene {scene.label}", Command.MODE, mode_state, lambda mode: mode == expected)

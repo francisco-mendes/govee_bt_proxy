@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from .arguments import RgbAction, add_command, targets_type, verbose_parent, whole_number, zone_flag
 from .config import LampTable, Light, ScanAll, Targets, load_lamp_table
 from .console import configure_logging, discover_lights, execute, print_fail, print_results
-from .errors import ConfigError, H601EError
+from .errors import ConfigError, H601EError, ScanError
 from .frames import ZoneFlags, brightness, color, temperature, zone_baseline, zone_flags_frame
 from .programs import (
     Program,
@@ -222,7 +222,10 @@ async def run_round_a(
 
 async def run_gatt(targets: Targets, table: LampTable, opener: SessionOpener | None = None) -> int:
     """Print the GATT table of each lamp. Nothing is sent. With `all` and no lamp found, that is a failure."""
-    lights = await discover_lights(table) if isinstance(targets, ScanAll) else targets
+    try:
+        lights = await discover_lights(table) if isinstance(targets, ScanAll) else targets
+    except ScanError as exc:
+        return print_fail(str(exc))
     if not lights:
         return print_fail("no GVH601E lights found")
     try:

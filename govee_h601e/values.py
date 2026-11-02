@@ -89,7 +89,7 @@ class SpeedLevel(enum.IntEnum):
     """Scene speed level. The value indexes the three per-level values of a speed config."""
 
     SLOW = 0
-    DEFAULT = 1
+    MEDIUM = 1
     FAST = 2
 
 

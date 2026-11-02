@@ -166,7 +166,7 @@ Do not replace these pauses with a uniform gap. `programs.scene_program` is the 
 
 ### Speed
 
-`--speed 0|1|2` (slow, default, fast) rewrites speed fields in the blob from the library's speed config. The
+`--speed 0|1|2` (slow, medium, fast) rewrites speed fields in the blob from the library's speed config. The
 library offers speed for 41 scenes. Speed is applied to 37 of them: the 7 V5 scenes with layout `0x0A` (Wave,
 Cherry blossoms, Fall, Karst Cave, Ghost, Starry Sky, Mars), 25 of the 48 sceneType 2 scenes, and 5 of the 9 type-5
 scenes (Forest, Stacking, Refresh, Day and Night, Light). The other 4 type-5 scenes (Christmas Bell B, Spin, Windmill,
@@ -184,7 +184,7 @@ effects; patching the bytes in place gives the same result when nothing else cha
 
 **Observed on lamps** (by eye, three lamps side by side, one level each): Siren (brightness speed), Candy Cane
 (in-area move and color) and Carnival (area move and color, brightness): a higher level is faster, and the
-level-to-level differences follow the config. Candy Cane's color speed is `244, 252, 252`, so default and fast look
+level-to-level differences follow the config. Candy Cane's color speed is `244, 252, 252`, so medium and fast look
 alike on the part it drives (the center, as seen). Carnival's color speed is `181, 181, 183`, nearly flat.
 
 **Type-5 blobs** have a third framing: `[0x50][length lo][length hi]`, then two blocks of `[length][body][trailer]`.

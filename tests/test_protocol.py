@@ -6,6 +6,7 @@ import unittest
 import support  # noqa: F401
 from govee_h601e import protocol
 from govee_h601e import frames
+from govee_h601e.errors import ReplyError
 from govee_h601e.frames import ColorMode, SceneMode, ZoneFlags, brightness_of, mode_state, power_state
 from govee_h601e.protocol import COMM_KEY, ProType, Reply
 from govee_h601e.values import Kelvin, Percent, Rgb, Seconds, SceneCode, Segments, SpeedByte, SpeedLevel
@@ -50,9 +51,9 @@ class FrameLayout(unittest.TestCase):
 
     def test_reply_parse_rejects_bad_length_and_unknown_type(self) -> None:
         plain = protocol.frame(ProType.READ, 1, b"\x01")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ReplyError):
             Reply.parse(plain[:19])
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ReplyError):
             Reply.parse(bytes([0x11]) + plain[1:])
 
 
@@ -155,15 +156,25 @@ class TypedReplies(unittest.TestCase):
         self.assertEqual(mode_state(Reply(ProType.READ, 0x05, bytes([0x04, 0xFD, 0x35]) + bytes(14))), SceneMode(SceneCode(0x35FD)))
         self.assertEqual(mode_state(Reply(ProType.READ, 0x05, bytes([0x04, 0xFE, 0x35]) + bytes(14))), SceneMode(SceneCode(0x35FE)))
 
-    def test_readers_refuse_other_replies(self) -> None:
-        with self.assertRaises(ValueError):
-            power_state(Reply(ProType.WRITE, 0x01, bytes(17)))
-        with self.assertRaises(ValueError):
-            brightness_of(Reply(ProType.READ, 0x01, bytes(17)))
-        with self.assertRaises(ValueError):
-            mode_state(Reply(ProType.READ, 0x05, bytes([0x07]) + bytes(16)))
-        with self.assertRaises(ValueError):
-            power_state(Reply(ProType.READ, 0x01, bytes([2]) + bytes(16)))
+    def test_readers_refuse_other_replies_with_a_reply_error(self) -> None:
+        for decode, reply in (
+            (power_state, Reply(ProType.WRITE, 0x01, bytes(17))),
+            (brightness_of, Reply(ProType.READ, 0x01, bytes(17))),
+            (mode_state, Reply(ProType.READ, 0x05, bytes([0x07]) + bytes(16))),
+            (power_state, Reply(ProType.READ, 0x01, bytes([2]) + bytes(16))),
+            (brightness_of, Reply(ProType.READ, 0x04, bytes([200]) + bytes(16))),
+        ):
+            with self.subTest(reply=reply), self.assertRaises(ReplyError):
+                decode(reply)
+
+    def test_a_notification_that_is_not_a_known_frame_is_a_reply_error(self) -> None:
+        key = b"0123456789abcdef"
+        good = protocol.encrypt(protocol.frame(ProType.READ, 0x01), key)
+        self.assertEqual(Reply.from_wire(good, key), Reply(ProType.READ, 0x01, bytes(17)))
+        unknown_type = protocol.encrypt(bytes([0x77]) + bytes(19), key)
+        for raw in (good[:-1], good[:5], good + b"\x00", b"", unknown_type):
+            with self.subTest(raw=raw), self.assertRaises(ReplyError):
+                Reply.from_wire(raw, key)
 
 
 if __name__ == "__main__":

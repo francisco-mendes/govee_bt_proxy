@@ -158,7 +158,7 @@ def build_parser(table: LampTable) -> argparse.ArgumentParser:
         "--speed",
         type=whole_number(speed_level),
         default=None,
-        help="0 slow, 1 default, 2 fast (only for scenes that list 'speed' in `scenes`)",
+        help="0 slow, 1 medium, 2 fast (only for scenes that list 'speed' in `scenes`)",
     )
 
     _anim_command(commands)
