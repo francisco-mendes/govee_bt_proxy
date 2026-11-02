@@ -143,7 +143,7 @@ The library's `sceneType` decides the upload. The upload is the bytes that follo
 | --- | --- | --- | --- |
 | 6 (V5) | `0x0A` (19 scenes) | the whole blob, unchanged | **verified** on lamps, with the sequence below |
 | 2 (RGBIC) | `01`..`05` (48 scenes) | header `02`, then the whole blob | **verified** by eye for Thunderstorm (layout `05`, L3) only; the other scenes of this type were not looked at |
-| 5 | `0x50` (9 scenes) | command byte `58`, then the blob without its layout byte | **verified** by eye for Forest (L3, L4), Christmas Bell B, Stacking, Spin and Refresh; Windmill, Day and Night, Light and Mysterious were sent but not yet confirmed by eye. No speed |
+| 5 | `0x50` (9 scenes) | command byte `58`, then the blob without its layout byte | **verified** by eye for all nine scenes. No speed |
 
 The select frame is `33 05 04 <code lo> <code hi> 00 00`.
 
