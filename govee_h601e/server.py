@@ -25,7 +25,7 @@ from .console import configure_logging, lamp_replies, print_fail
 from .errors import CommandError, ConfigError, ServerError, WireError
 from .pool import LampPool
 from .runner import failure_reason, run_on_lights
-from .wire import Rejected, Reply, decode_request, encode_reply
+from .wire import Rejected, ServerReply, decode_request, encode_reply
 
 SOCKET_MODE_MASK = 0o177  # the socket is created readable and writable by its owner only
 DIRECTORY_MODE = 0o700  # the socket's directory is private too: another user must not reach or replace the socket
@@ -110,7 +110,7 @@ class LampServer:
             with contextlib.suppress(ConnectionError):
                 await writer.wait_closed()
 
-    async def _replies(self, reader: asyncio.StreamReader) -> Sequence[Reply]:
+    async def _replies(self, reader: asyncio.StreamReader) -> Sequence[ServerReply]:
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT):
                 line = await _request_line(reader)
@@ -120,7 +120,7 @@ class LampServer:
             return [Rejected("request line too long")]
         return await self._answer_unless_hung_up(line, reader)
 
-    async def _answer_unless_hung_up(self, line: bytes, reader: asyncio.StreamReader) -> Sequence[Reply]:
+    async def _answer_unless_hung_up(self, line: bytes, reader: asyncio.StreamReader) -> Sequence[ServerReply]:
         """The replies to `line`, or none when the client hangs up first: its command is then cancelled, so no lamp
         keeps running a command nobody waits for. A client sends one request line and then only waits."""
         answer = asyncio.create_task(self._answer(line))
@@ -133,7 +133,7 @@ class LampServer:
             hangup.cancel()
             await asyncio.gather(answer, hangup, return_exceptions=True)
 
-    async def _answer(self, line: bytes) -> Sequence[Reply]:
+    async def _answer(self, line: bytes) -> Sequence[ServerReply]:
         try:
             request = decode_request(line)
             command = parse_command(request.arguments, self._table)

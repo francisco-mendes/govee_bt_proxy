@@ -6,10 +6,12 @@ in programs.py and recorded in PROTOCOL.md.
 """
 
 import enum
+import functools
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from .errors import ReplyError
 from .protocol import ProType, Reply, frame
 from .values import (
     DEFAULT_SPEED_BYTE,
@@ -229,11 +231,25 @@ def scene_select(code: SceneCode) -> bytes:
     return frame(ProType.WRITE, Command.MODE, bytes((SubMode.SCENE, code.value & 0xFF, code.value >> 8, 0, 0)))
 
 
+def _reader[T](decode: Callable[[Reply], T]) -> Callable[[Reply], T]:
+    """Make `decode` raise ReplyError, whatever it rejects: a wrong reply or a value the lamp could not carry."""
+
+    @functools.wraps(decode)
+    def read_reply(reply: Reply) -> T:
+        try:
+            return decode(reply)
+        except ValueError as exc:
+            raise ReplyError(str(exc)) from exc
+
+    return read_reply
+
+
 def _expect_read(reply: Reply, cmd: Command) -> None:
     if reply.pro is not ProType.READ or reply.cmd != cmd:
         raise ValueError(f"expected a reply to a read of 0x{cmd:02x}, got {reply.pro.name} 0x{reply.cmd:02x}")
 
 
+@_reader
 def power_state(reply: Reply) -> bool:
     _expect_read(reply, Command.POWER)
     value = reply.payload[0]
@@ -242,6 +258,7 @@ def power_state(reply: Reply) -> bool:
     return value == 1
 
 
+@_reader
 def brightness_of(reply: Reply) -> Percent:
     _expect_read(reply, Command.BRIGHTNESS)
     return Percent(reply.payload[0])
@@ -268,10 +285,11 @@ class SceneMode:
 ModeState = ColorMode | SceneMode
 
 
+@_reader
 def mode_state(reply: Reply) -> ModeState:
     """Decode a MODE read. Layouts: `15 hi lo` color (big-endian kelvin field), `04 lo hi` scene (little-endian code).
 
-    Raises ValueError for any other submode or a field the lamp could not carry.
+    Raises ReplyError for any other submode or a field the lamp could not carry.
     """
     _expect_read(reply, Command.MODE)
     submode = reply.payload[0]

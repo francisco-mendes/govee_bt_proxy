@@ -8,9 +8,11 @@ from collections.abc import Sequence
 
 from .config import Light, LampTable, ScanAll, Targets, light_for_address
 from .connector import discover
+from .errors import ScanError
 from .programs import Program
-from .runner import LampResult, SessionOpener, run_on_lights
-from .wire import LampReply, Rejected, Reply
+from .runner import LampResult, SessionOpener, failure_reason, run_on_lights
+from .session import TRANSPORT_ERRORS
+from .wire import LampReply, Rejected, ServerReply
 
 PACKAGE_LOGGER = "govee_h601e"
 
@@ -26,8 +28,12 @@ def configure_logging(verbose: bool) -> None:
 
 
 async def discover_lights(table: LampTable) -> tuple[Light, ...]:
-    """Every advertising lamp, named from the table where the table knows its address."""
-    return tuple(light_for_address(address, table) for address in await discover())
+    """Every advertising lamp, named from the table where the table knows its address. Raises ScanError."""
+    try:
+        addresses = await discover()
+    except TRANSPORT_ERRORS as exc:
+        raise ScanError(f"cannot scan for lights: {failure_reason(exc)}") from exc
+    return tuple(light_for_address(address, table) for address in addresses)
 
 
 def print_fail(message: str) -> int:
@@ -35,7 +41,7 @@ def print_fail(message: str) -> int:
     return 1
 
 
-def print_replies(replies: Sequence[Reply]) -> int:
+def print_replies(replies: Sequence[ServerReply]) -> int:
     """Print one line per lamp, or the server's rejection, and return the exit code: 0 only if every lamp is ok."""
     code = 0
     for reply in replies:
@@ -64,7 +70,10 @@ async def execute(
 ) -> int:
     """Run `program` on the targets, print one line per lamp, and return 1 if any lamp failed."""
     if isinstance(targets, ScanAll):
-        lights = await discover_lights(table)
+        try:
+            lights = await discover_lights(table)
+        except ScanError as exc:
+            return print_fail(str(exc))
         if not lights:
             return print_fail("no GVH601E lights found")
         print(f"found {len(lights)} lights: {', '.join(light.name for light in lights)}", flush=True)

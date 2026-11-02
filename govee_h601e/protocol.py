@@ -9,6 +9,8 @@ from dataclasses import dataclass
 
 from Crypto.Cipher import AES
 
+from .errors import ReplyError
+
 SERVICE_UUID = "00010203-0405-0607-0809-0a0b0c0d1910"
 WRITE_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
 NOTIFY_UUID = "00010203-0405-0607-0809-0a0b0c0d2b10"
@@ -80,12 +82,22 @@ class Reply:
 
     @classmethod
     def parse(cls, plain: bytes) -> "Reply":
-        """Raises ValueError unless `plain` is a 20-byte frame with a known proType.
+        """Raises ReplyError unless `plain` is a 20-byte frame with a known proType.
 
         The checksum is not checked: the lamp's replies are not known to carry a valid one.
         """
-        pro, cmd = header(plain)
+        try:
+            pro, cmd = header(plain)
+        except ValueError as exc:
+            raise ReplyError(str(exc)) from exc
         return cls(pro, cmd, bytes(plain[2:CHECKSUM_INDEX]))
+
+    @classmethod
+    def from_wire(cls, raw: bytes, key: bytes) -> "Reply":
+        """Decrypt and parse a notification from the lamp. Raises ReplyError for anything that is not a frame."""
+        if len(raw) != FRAME_SIZE:
+            raise ReplyError(f"frame must be {FRAME_SIZE} bytes, got {len(raw)}")
+        return cls.parse(decrypt(raw, key))
 
 
 def _rc4(data: bytes, key: bytes) -> bytes:

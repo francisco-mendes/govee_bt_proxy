@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .errors import WireError
-from .wire import Reply, Request, decode_reply, encode_request
+from .wire import Request, ServerReply, decode_reply, encode_request
 
 _CREDENTIALS = struct.Struct("3i")  # struct ucred on Linux: pid, uid, gid
 
@@ -46,7 +46,7 @@ async def is_listening(path: Path) -> bool:
     return True
 
 
-async def send(arguments: Sequence[str], path: Path) -> tuple[Reply, ...] | None:
+async def send(arguments: Sequence[str], path: Path) -> tuple[ServerReply, ...] | None:
     """Run the command on the server at `path` and return its replies, or None when no server is listening there.
 
     Raises WireError when the server's answer is malformed or ends without a reply, or when the socket is not ours.

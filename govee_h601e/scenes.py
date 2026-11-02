@@ -21,6 +21,7 @@ from .errors import SceneError
 from .frames import scene_select
 from .protocol import multi_packets
 from .speed import (
+    DIY_BLOCK_COUNT,
     DIY_LAYOUT,
     LEVEL_COUNT,
     V5_LAYOUT,
@@ -61,6 +62,10 @@ class Scene:
             raise TypeError(f"scene {self.label!r}: scene_type must be a SceneType, got {self.scene_type!r}")
         if not self.blob:
             raise ValueError(f"scene {self.label!r} has an empty blob")
+        if self.speed is not None and isinstance(self.speed, DiySpeedConfig) != (self.scene_type is SceneType.DIY_BLOB):
+            raise TypeError(
+                f"scene {self.label!r}: a {type(self.speed).__name__} does not fit sceneType {self.scene_type.name}"
+            )
 
     @property
     def layout(self) -> int:
@@ -68,13 +73,16 @@ class Scene:
         return self.blob[0]
 
     @property
+    def has_sender(self) -> bool:
+        """Whether an upload is implemented for the scene's type and layout. Speed can be applied exactly then."""
+        if self.scene_type is SceneType.RGBIC:
+            return True
+        return self.layout == (V5_LAYOUT if self.scene_type is SceneType.V5 else DIY_LAYOUT)
+
+    @property
     def speed_usable(self) -> bool:
-        """Speed can be applied when configured and the blob is one of the framings that is implemented."""
-        if isinstance(self.speed, DiySpeedConfig):
-            return self.scene_type is SceneType.DIY_BLOB and self.layout == DIY_LAYOUT
-        if isinstance(self.speed, SpeedConfig):
-            return self.scene_type is SceneType.RGBIC or (self.scene_type is SceneType.V5 and self.layout == V5_LAYOUT)
-        return False
+        """Speed can be applied when configured and the scene has a sender."""
+        return self.speed is not None and self.has_sender
 
 
 @dataclass(frozen=True)
@@ -85,35 +93,39 @@ class SceneFrames:
     select: bytes
 
 
-def _blob_with_speed(scene: Scene, speed: SpeedLevel | None) -> bytes:
+def scene_blob(scene: Scene, speed: SpeedLevel | None = None) -> bytes:
+    """The scene's blob, with `speed` applied when given. Raises SceneError when the scene cannot take speed."""
     if speed is None:
         return scene.blob
-    if scene.speed is None:
+    config = scene.speed
+    if config is None:
         raise SceneError(f"scene {scene.label!r} does not support speed")
-    if not scene.speed_usable:
-        raise SceneError(
-            f"scene {scene.label!r}: speed is not implemented for sceneType {scene.scene_type.name} "
-            f"with layout 0x{scene.layout:02x}"
-        )
-    if isinstance(scene.speed, DiySpeedConfig):
-        return apply_speed_diy(scene.blob, scene.speed, speed)
-    if scene.scene_type is SceneType.RGBIC:
-        return apply_speed_rgbic(scene.blob, scene.speed, speed)
-    return apply_speed_v5(scene.blob, scene.speed, speed)
+    if not scene.has_sender:
+        raise SceneError(f"scene {scene.label!r}: {_no_sender(scene)}")
+    try:
+        if isinstance(config, DiySpeedConfig):
+            return apply_speed_diy(scene.blob, config, speed)
+        if scene.scene_type is SceneType.RGBIC:
+            return apply_speed_rgbic(scene.blob, config, speed)
+        return apply_speed_v5(scene.blob, config, speed)
+    except ValueError as exc:
+        raise SceneError(f"scene {scene.label!r}: speed cannot be applied to its blob: {exc}") from exc
+
+
+def _no_sender(scene: Scene) -> str:
+    return f"sceneType {scene.scene_type.name} with layout 0x{scene.layout:02x} has no known sender"
 
 
 def _upload_bytes(scene: Scene, speed: SpeedLevel | None) -> bytes:
     """The bytes a scene uploads, with `speed` applied when given. Refuses scenes that have no known upload."""
+    if not scene.has_sender:
+        raise SceneError(f"scene {scene.label!r}: {_no_sender(scene)}")
+    blob = scene_blob(scene, speed)
     if scene.scene_type is SceneType.RGBIC:
-        return bytes((RGBIC_HEADER,)) + _blob_with_speed(scene, speed)
-    if scene.scene_type is SceneType.V5 and scene.layout == V5_LAYOUT:
-        return _blob_with_speed(scene, speed)
-    if scene.scene_type is SceneType.DIY_BLOB and scene.layout == DIY_LAYOUT:
-        return bytes((DIY_COMMAND,)) + _blob_with_speed(scene, speed)[1:]
-    raise SceneError(
-        f"scene {scene.label!r}: sceneType {scene.scene_type.name} with layout 0x{scene.layout:02x} "
-        "has no known sender"
-    )
+        return bytes((RGBIC_HEADER,)) + blob
+    if scene.scene_type is SceneType.DIY_BLOB:
+        return bytes((DIY_COMMAND,)) + blob[1:]
+    return blob
 
 
 def scene_frames(scene: Scene, speed: SpeedLevel | None = None) -> SceneFrames:
@@ -124,35 +136,57 @@ def scene_frames(scene: Scene, speed: SpeedLevel | None = None) -> SceneFrames:
     )
 
 
-def _levels(values: Any) -> Levels | None:
-    if not values:
-        return None
+def _levels(values: Any) -> Levels:
     if not isinstance(values, list) or len(values) != LEVEL_COUNT:
         raise ValueError(f"expected {LEVEL_COUNT} speed values, got {values!r}")
     return (values[0], values[1], values[2])
 
 
+def _optional_levels(values: Any) -> Levels | None:
+    """Levels of a page field, or None when the config leaves the field out or empty."""
+    return None if values is None or values == [] else _levels(values)
+
+
 def _parse_diy_speed(config_text: str) -> DiySpeedConfig | None:
-    """The per-level speed pairs of a type-5 config, or None when the config lists none (the app then offers no speed)."""
-    speeds = json.loads(config_text).get("speeds")
-    if not speeds:
+    """The speed values of a type-5 config, or None when it lists none (the app then offers no speed)."""
+    config = json.loads(config_text)
+    if not isinstance(config, dict):
+        raise ValueError(f"expected a speed config object, got {config!r}")
+    speeds = config.get("speeds")
+    if speeds is None or speeds == []:
         return None
-    return DiySpeedConfig(tuple((pair[0], pair[1]) for pair in speeds))
+    if not isinstance(speeds, list) or len(speeds) != LEVEL_COUNT:
+        raise ValueError(f"expected {LEVEL_COUNT} speed levels, got {speeds!r}")
+    for pair in speeds:
+        if not isinstance(pair, list) or len(pair) != DIY_BLOCK_COUNT:
+            raise ValueError(f"expected {DIY_BLOCK_COUNT} speed values per level, got {pair!r}")
+    return DiySpeedConfig(tuple(tuple(pair[block] for pair in speeds) for block in range(DIY_BLOCK_COUNT)))
 
 
-def _parse_speed(config_text: str) -> SpeedConfig:
+def _brightness_levels(bright: Any) -> tuple[Levels | None, ...]:
+    if bright is None:
+        return ()
+    if not isinstance(bright, list) or not all(isinstance(item, dict) for item in bright):
+        raise ValueError(f"expected a list of brightness speeds, got {bright!r}")
+    return tuple(_optional_levels(item.get("brightValue")) for item in bright)
+
+
+def _parse_speed(config_text: str) -> SpeedConfig | None:
+    """The per-page speed values of an RGBIC or V5 config, or None when it lists no page."""
+    entries = json.loads(config_text)
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise ValueError(f"expected a list of speed pages, got {entries!r}")
     pages = tuple(
         PageSpeed(
             page=entry["page"],
-            color=_levels(entry.get("color")),
-            move_in=_levels(entry.get("moveIn")),
-            move_all=_levels(entry.get("moveAll")),
-            brightness=tuple(_levels(item.get("brightValue")) for item in entry.get("bright") or []),
+            color=_optional_levels(entry.get("color")),
+            move_in=_optional_levels(entry.get("moveIn")),
+            move_all=_optional_levels(entry.get("moveAll")),
+            brightness=_brightness_levels(entry.get("bright")),
         )
-        for entry in json.loads(config_text)
-        if isinstance(entry, dict) and "page" in entry
+        for entry in entries
     )
-    return SpeedConfig(pages)
+    return SpeedConfig(pages) if pages else None
 
 
 def _scene_from_effect(
@@ -175,7 +209,7 @@ def _scene_from_effect(
             label=label,
             category=category,
             code=SceneCode(effect["sceneCode"]),
-            scene_type=SceneType(effect.get("sceneType")),
+            scene_type=scene_type,
             blob=base64.b64decode(param),
             speed=speed,
         )

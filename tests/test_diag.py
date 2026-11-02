@@ -202,6 +202,14 @@ class Gatt(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out.getvalue().strip(), "FAIL: no GVH601E lights found")
 
+    async def test_a_bluetooth_failure_during_the_scan_is_a_fail_line(self) -> None:
+        out = io.StringIO()
+        with mock.patch.object(console, "discover", mock.AsyncMock(side_effect=OSError("adapter is off"))):
+            with contextlib.redirect_stdout(out):
+                code = await diag.run_gatt(ScanAll(), TABLE)
+        self.assertEqual(code, 1)
+        self.assertRegex(out.getvalue().strip(), r"^FAIL: cannot scan for lights: .*adapter is off")
+
 
 if __name__ == "__main__":
     unittest.main()

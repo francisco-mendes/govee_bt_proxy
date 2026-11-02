@@ -13,8 +13,16 @@ class NoReplyError(H601EError):
     """The lamp did not answer a request within its timeout."""
 
 
+class ScanError(H601EError):
+    """The Bluetooth scan for lamps failed, for example because the adapter is off."""
+
+
 class NotConfirmedError(H601EError):
     """The lamp answered the confirming read, but the answer does not show the commanded state."""
+
+
+class ReplyError(H601EError):
+    """A frame from the lamp cannot be decoded: wrong size, unknown type, or a value the reader does not know."""
 
 
 class SceneError(H601EError):

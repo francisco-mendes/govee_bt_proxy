@@ -89,7 +89,7 @@ class EveryCommandAgainstFakeLamp(unittest.TestCase):
         )
 
     def test_scenes_send_their_upload_and_select(self) -> None:
-        sent = scene_frames(find(bundled_library(), "Cherry blossoms"), SpeedLevel.DEFAULT)
+        sent = scene_frames(find(bundled_library(), "Cherry blossoms"), SpeedLevel.MEDIUM)
         lamp = FakeLamp()
         code, out = run_cli(["L1", "scene", "Cherry", "blossoms", "--speed", "1"], {L1.address: lamp})
         self.assertEqual((code, out.strip()), (0, "ok L1"))
@@ -161,6 +161,14 @@ class ReportingAndFailures(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out.getvalue().strip(), "FAIL: no GVH601E lights found")
 
+    def test_a_bluetooth_failure_during_the_scan_is_a_fail_line_not_a_traceback(self) -> None:
+        out = io.StringIO()
+        with mock.patch.object(console, "discover", mock.AsyncMock(side_effect=OSError("adapter is off"))):
+            with contextlib.redirect_stdout(out):
+                code = cli.main(["all", "on"], opener=connector_for({}), table=TABLE)
+        self.assertEqual(code, 1)
+        self.assertRegex(out.getvalue().strip(), r"^FAIL: cannot scan for lights: .*adapter is off")
+
     def test_an_unreadable_lamp_file_is_reported_as_a_failure(self) -> None:
         out = io.StringIO()
         with mock.patch.object(cli, "load_lamp_table", side_effect=ConfigError("bad lamp file")):
@@ -197,7 +205,7 @@ class ParsingAndUsage(unittest.TestCase):
     def test_scene_name_with_spaces_and_speed_builds_the_program(self) -> None:
         args = parse("L2,L3", "scene", "Cherry", "blossoms", "--speed", "1")
         self.assertEqual(args.name, "Cherry blossoms")
-        self.assertEqual(args.speed, SpeedLevel.DEFAULT)
+        self.assertEqual(args.speed, SpeedLevel.MEDIUM)
         self.assertEqual(args.targets, (L2, L3))
         self.assertTrue(callable(args.make(args)))
 

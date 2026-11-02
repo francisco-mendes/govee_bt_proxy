@@ -1,20 +1,20 @@
-"""Scene speed: rewrite the speed fields of a scene blob that holds a list of effect pages. Pure.
+"""Scene speed: rewrite the speed fields of a scene blob. Pure.
 
-Two blob framings carry the same page layout. V5 (layout 0x0A): [layout][page count], then per page [length][page
+Two blob framings hold a list of effect pages. V5 (layout 0x0A): [layout][page count], then per page [length][page
 bytes]. RGBIC (sceneType 2): [page count], then per page [length][page bytes]. A SpeedConfig gives, for each page,
-one value per speed level (slow, default, fast) for each adjustable field.
+one value per speed level (slow, medium, fast) for each adjustable field.
 
-A third framing, the type-5 DIY blob (layout 0x50), is `[0x50][length lo][length hi]` then two blocks of
+The type-5 DIY blob (layout 0x50) has no pages: it is `[0x50][length lo][length hi]` then two blocks of
 `[length][body][trailer]`. Byte 3 of each block's body is that block's speed. A DiySpeedConfig gives, for each
-level, one value per block.
+block, one value per level.
 """
 
 from dataclasses import dataclass
 
 from .values import SpeedLevel, in_range
 
-V5_LAYOUT = 0x0A  # first byte of the V5 blobs that speed can be applied to
-DIY_LAYOUT = 0x50  # first byte of the type-5 blobs that have a sender
+V5_LAYOUT = 0x0A  # first byte of the V5 blobs that have a sender, and that speed can be applied to
+DIY_LAYOUT = 0x50  # first byte of the type-5 blobs that have a sender, and that speed can be applied to
 LEVEL_COUNT = len(SpeedLevel)
 Levels = tuple[int, int, int]
 
@@ -32,7 +32,14 @@ _V5_COUNT_AT = 1
 _RGBIC_COUNT_AT = 0
 _DIY_BLOCKS_START = 3
 _DIY_BODY_SPEED = 3
-_DIY_BLOCK_COUNT = 2
+DIY_BLOCK_COUNT = 2
+
+
+def _check_levels(what: str, levels: Levels) -> None:
+    if len(levels) != LEVEL_COUNT:
+        raise ValueError(f"{what}: speed values must be {LEVEL_COUNT} bytes, got {levels!r}")
+    for value in levels:
+        in_range(f"{what} speed value", value, 0, 255)
 
 
 @dataclass(frozen=True)
@@ -46,33 +53,30 @@ class PageSpeed:
     def __post_init__(self) -> None:
         in_range("page index", self.page, 0, 255)
         for levels in (self.color, self.move_in, self.move_all, *self.brightness):
-            if levels is None:
-                continue
-            if len(levels) != LEVEL_COUNT:
-                raise ValueError(f"page {self.page}: speed values must be {LEVEL_COUNT} bytes, got {levels!r}")
-            for value in levels:
-                in_range(f"page {self.page} speed value", value, 0, 255)
+            if levels is not None:
+                _check_levels(f"page {self.page}", levels)
 
 
 @dataclass(frozen=True)
 class SpeedConfig:
     pages: tuple[PageSpeed, ...]
 
+    def __post_init__(self) -> None:
+        if not self.pages:
+            raise ValueError("a speed config needs at least one page")
+
 
 @dataclass(frozen=True)
 class DiySpeedConfig:
-    """Per speed level, the speed byte of the first and of the second block of a type-5 blob."""
+    """The speed byte of the first and of the second block of a type-5 blob, one value per level for each."""
 
-    levels: tuple[tuple[int, int], ...]
+    blocks: tuple[Levels, ...]
 
     def __post_init__(self) -> None:
-        if len(self.levels) != LEVEL_COUNT:
-            raise ValueError(f"expected {LEVEL_COUNT} speed levels, got {len(self.levels)}")
-        for pair in self.levels:
-            if len(pair) != _DIY_BLOCK_COUNT:
-                raise ValueError(f"each level needs {_DIY_BLOCK_COUNT} speed values, got {pair!r}")
-            for value in pair:
-                in_range("speed value", value, 0, 255)
+        if len(self.blocks) != DIY_BLOCK_COUNT:
+            raise ValueError(f"expected speeds for {DIY_BLOCK_COUNT} blocks, got {len(self.blocks)}")
+        for index, levels in enumerate(self.blocks):
+            _check_levels(f"block {index}", levels)
 
 
 def apply_speed_diy(blob: bytes, config: DiySpeedConfig, level: SpeedLevel) -> bytes:
@@ -82,10 +86,10 @@ def apply_speed_diy(blob: bytes, config: DiySpeedConfig, level: SpeedLevel) -> b
         raise ValueError(f"diy speed is only implemented for layout 0x{DIY_LAYOUT:02x}, got 0x{blob[0]:02x}")
     out = bytearray(blob)
     pos = _DIY_BLOCKS_START
-    for value in config.levels[level]:
+    for levels in config.blocks:
         if pos >= len(out) or out[pos] <= _DIY_BODY_SPEED or pos + out[pos] + 2 > len(out):
             raise ValueError(f"diy blob block at byte {pos} is malformed")
-        out[pos + 1 + _DIY_BODY_SPEED] = value
+        out[pos + 1 + _DIY_BODY_SPEED] = levels[level]
         pos += out[pos] + 2
     return bytes(out)
 
@@ -103,15 +107,23 @@ def apply_speed_rgbic(blob: bytes, config: SpeedConfig, level: SpeedLevel) -> by
 
 
 def _apply(blob: bytes, count_at: int, config: SpeedConfig, level: SpeedLevel) -> bytes:
+    """Raises ValueError when the blob ends inside a page or a page is shorter than its own fields say."""
     out = bytearray(blob)
+    if count_at >= len(out):
+        raise ValueError("blob is too short to hold a page count")
     pos = count_at + 1
     for index in range(out[count_at]):
+        if pos >= len(out) or pos + 1 + out[pos] > len(out):
+            raise ValueError(f"page {index} runs past the end of the blob")
         length = out[pos]
         start = pos + 1
         page_speed = next((entry for entry in config.pages if entry.page == index), None)
         if page_speed is not None:
             page = bytearray(out[start : start + length])
-            _patch_page(page, page_speed, level)
+            try:
+                _patch_page(page, page_speed, level)
+            except IndexError:
+                raise ValueError(f"page {index} is shorter than its fields say") from None
             out[start : start + length] = page
         pos = start + length
     return bytes(out)

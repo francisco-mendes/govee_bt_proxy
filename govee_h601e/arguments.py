@@ -53,9 +53,11 @@ def whole_number(build: Callable[[int], Any]) -> Callable[[str], Any]:
 
 
 def speed_level(value: int) -> SpeedLevel:
-    if value not in tuple(SpeedLevel):
-        raise ValueError(f"speed must be 0 (slow), 1 (default) or 2 (fast), got {value}")
-    return SpeedLevel(value)
+    try:
+        return SpeedLevel(value)
+    except ValueError:
+        names = ", ".join(f"{level.value} ({level.name.lower()})" for level in SpeedLevel)
+        raise ValueError(f"speed must be one of {names}, got {value}") from None
 
 
 def zone_flag(value: int) -> bool:

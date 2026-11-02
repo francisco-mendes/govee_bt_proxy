@@ -43,17 +43,16 @@ class Connector:
     def __init__(
         self,
         *,
-        heartbeat_frame: bytes | None = None,
         connect: ConnectFunction | None = None,
         timing: SessionTiming | None = None,
         connect_timeout: float | None = None,
     ) -> None:
-        """`heartbeat_frame` defaults to the lamp's read heartbeat. Without `connect`, the default bleak connect
-        uses `connect_timeout` (DEFAULT_CONNECT_TIMEOUT when omitted). With `connect`, the caller owns the timeout,
-        so passing `connect_timeout` as well is an error rather than a value that is silently ignored."""
+        """Without `connect`, the default bleak connect uses `connect_timeout` (DEFAULT_CONNECT_TIMEOUT when
+        omitted). With `connect`, the caller owns the timeout, so passing `connect_timeout` as well is an error
+        rather than a value that is silently ignored."""
         if connect is not None and connect_timeout is not None:
             raise ValueError("connect_timeout applies only to the default bleak connect; a custom connect owns it")
-        self._heartbeat = heartbeat() if heartbeat_frame is None else heartbeat_frame
+        self._heartbeat = heartbeat()
         self._timing = SessionTiming() if timing is None else timing
         timeout = DEFAULT_CONNECT_TIMEOUT if connect_timeout is None else connect_timeout
         self._connect = partial(_bleak_connect, timeout=timeout) if connect is None else connect
