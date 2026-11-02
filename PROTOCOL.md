@@ -348,6 +348,12 @@ Beshelmek/govee_ble_lights and wez/govee2mqtt, and egold555/Govee-Reverse-Engine
 - **Ring color through a segment mask.** The app's night-mode color path sends command `0x05`, sub-mode `0x15`, with
   a seven-flag mask (six ring segments on, center off). Consistent with the `RING` mask above; bit packing not read.
 - **Scene data license.** No Govee terms covering reuse of the scene library were found.
+- **Controlling several lamps at once.** The 7.2.x app has no broadcast: it uses no BLE advertising API for sending,
+  and every command is a GATT write on a per-device connection. Its group control opens one connection per lamp,
+  starts the connects without waiting for each other, and writes the frames one after another from one thread with
+  a 20 ms sleep between frames. No group or sync code names H601E. **Observed on all four lamps** (by eye): one
+  `all color` command, alone every 2 s and in bursts of ten back to back, changed the lamps together, with a lag
+  that was barely noticeable. Separate CLI calls, one per lamp, are sequential and not meant for this.
 
 ## Physical layout
 
