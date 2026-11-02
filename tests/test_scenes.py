@@ -13,10 +13,16 @@ from govee_h601e import scenes
 from govee_h601e.errors import SceneError
 from govee_h601e.protocol import multi_packets
 from govee_h601e.scenes import Scene, SceneCode, SceneType, bundled_library, find, parse_library, read_library
-from govee_h601e.speed import PageSpeed, apply_speed
+from govee_h601e.speed import PageSpeed, apply_speed_rgbic, apply_speed_v5
 from govee_h601e.values import SpeedLevel
 
-SPEED_LABELS = {"Wave", "Cherry blossoms", "Fall", "Karst Cave", "Ghost", "Starry Sky", "Mars"}
+V5_SPEED_LABELS = {"Wave", "Cherry blossoms", "Fall", "Karst Cave", "Ghost", "Starry Sky", "Mars"}
+
+
+def _with_speed(scene: Scene, level: SpeedLevel) -> bytes:
+    assert scene.speed is not None
+    apply = apply_speed_rgbic if scene.scene_type is SceneType.RGBIC else apply_speed_v5
+    return apply(scene.blob, scene.speed, level)
 
 
 def _document(effect: dict) -> str:  # type: ignore[type-arg]
@@ -53,27 +59,43 @@ class WholeLibrary(unittest.TestCase):
 
     def test_speed_capability_is_pinned(self) -> None:
         usable = {s.label for s in bundled_library() if s.speed_usable}
-        self.assertEqual(usable, SPEED_LABELS)
+        rgbic = {s.label for s in bundled_library() if s.speed_usable and s.scene_type is SceneType.RGBIC}
+        self.assertEqual(usable - rgbic, V5_SPEED_LABELS)
+        self.assertEqual(len(rgbic), 25)
 
     def test_speed_levels_are_distinct_and_match_recorded_digests(self) -> None:
         for scene in bundled_library():
             if not scene.speed_usable:
                 continue
-            assert scene.speed is not None
-            blobs = [apply_speed(scene.blob, scene.speed, level) for level in SpeedLevel]
+            blobs = [_with_speed(scene, level) for level in SpeedLevel]
             self.assertEqual(len(set(blobs)), 3, scene.label)
+            self.assertTrue(all(len(blob) == len(scene.blob) for blob in blobs), scene.label)
             digests = [hashlib.sha256(blob).hexdigest()[:16] for blob in blobs]
             self.assertEqual(digests, GOLDEN["speed_all"][scene.label], scene.label)
 
     def test_default_level_is_the_library_blob_only_for_some_scenes(self) -> None:
-        # Recorded facts about the library data: the stored blob equals level 1 for these, level 0 for Mars.
-        default_matches = set()
+        # Recorded facts about the library data. For most scenes the stored blob equals level 1.
+        stored: dict[str, set[int]] = {}
         for scene in bundled_library():
             if scene.speed_usable:
-                assert scene.speed is not None
-                if apply_speed(scene.blob, scene.speed, SpeedLevel.DEFAULT) == scene.blob:
-                    default_matches.add(scene.label)
-        self.assertEqual(default_matches, {"Wave", "Cherry blossoms", "Fall", "Karst Cave", "Starry Sky"})
+                stored[scene.label] = {int(level) for level in SpeedLevel if _with_speed(scene, level) == scene.blob}
+        level_one = {label for label, levels in stored.items() if levels == {1}}
+        self.assertEqual(len(level_one), 24)
+        self.assertEqual({label for label, levels in stored.items() if levels == {0}}, {"Mars", "Thanksgiving", "Earth"})
+        self.assertEqual({label for label, levels in stored.items() if levels == {2}}, {"Energetic", "Heartbeat"})
+        self.assertEqual(
+            {label for label, levels in stored.items() if not levels}, {"Ghost", "Summer", "Jack-o'-lantern"}
+        )
+
+    def test_rgbic_speed_touches_exactly_the_configured_bytes(self) -> None:
+        # Summer: page 0 sets the in-area move speed (byte 29), page 1 the color speed (byte 48).
+        summer = find(bundled_library(), "Summer")
+        self.assertEqual(summer.blob[29], 0xF2)
+        for level, want in ((SpeedLevel.SLOW, (0xC9, 0xED)), (SpeedLevel.DEFAULT, (0xF2, 0xED)), (SpeedLevel.FAST, (0xFC, 0xF7))):
+            got = _with_speed(summer, level)
+            self.assertEqual((got[29], got[48]), want, level)
+            untouched = [i for i in range(len(got)) if i not in (29, 48)]
+            self.assertEqual([got[i] for i in untouched], [summer.blob[i] for i in untouched], level)
 
 
 class SpeedRefusals(unittest.TestCase):
@@ -81,12 +103,8 @@ class SpeedRefusals(unittest.TestCase):
         with self.assertRaisesRegex(SceneError, "does not support speed"):
             scenes.scene_frames(find(bundled_library(), "Deep sea"), SpeedLevel.FAST)
 
-    def test_speed_on_other_layout_is_refused_with_the_layout(self) -> None:
-        with self.assertRaisesRegex(SceneError, "layout 0x0a; this one is 0x05"):
-            scenes.scene_frames(find(bundled_library(), "Thunderstorm"), SpeedLevel.FAST)
-
-    def test_speed_on_a_type_five_scene_is_refused_with_the_layout(self) -> None:
-        with self.assertRaisesRegex(SceneError, "layout 0x0a; this one is 0x50"):
+    def test_speed_on_an_unsupported_framing_is_refused_with_the_type_and_layout(self) -> None:
+        with self.assertRaisesRegex(SceneError, "this one is DIY_BLOB with layout 0x50"):
             scenes.scene_frames(find(bundled_library(), "Forest"), SpeedLevel.FAST)
 
     def test_speed_changes_the_upload_of_a_usable_scene(self) -> None:

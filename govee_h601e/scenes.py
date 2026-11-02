@@ -20,7 +20,7 @@ from typing import Any
 from .errors import SceneError
 from .frames import scene_select
 from .protocol import multi_packets
-from .speed import LEVEL_COUNT, V5_LAYOUT, Levels, PageSpeed, SpeedConfig, apply_speed
+from .speed import LEVEL_COUNT, V5_LAYOUT, Levels, PageSpeed, SpeedConfig, apply_speed_rgbic, apply_speed_v5
 from .values import SceneCode, SpeedLevel
 
 BUNDLED_LIBRARY_NAME = "scenes.json"
@@ -59,8 +59,10 @@ class Scene:
 
     @property
     def speed_usable(self) -> bool:
-        """Speed can be applied only when configured and the blob has the one layout that is implemented."""
-        return self.speed is not None and self.layout == V5_LAYOUT
+        """Speed can be applied when configured and the blob is one of the framings that is implemented."""
+        if self.speed is None:
+            return False
+        return self.scene_type is SceneType.RGBIC or (self.scene_type is SceneType.V5 and self.layout == V5_LAYOUT)
 
 
 @dataclass(frozen=True)
@@ -78,10 +80,12 @@ def _blob_with_speed(scene: Scene, speed: SpeedLevel | None) -> bytes:
         raise SceneError(f"scene {scene.label!r} does not support speed")
     if not scene.speed_usable:
         raise SceneError(
-            f"scene {scene.label!r}: speed is only available for layout 0x{V5_LAYOUT:02x}; this one is "
-            f"0x{scene.layout:02x}"
+            f"scene {scene.label!r}: speed is only available for sceneType RGBIC and V5 layout "
+            f"0x{V5_LAYOUT:02x}; this one is {scene.scene_type.name} with layout 0x{scene.layout:02x}"
         )
-    return apply_speed(scene.blob, scene.speed, speed)
+    if scene.scene_type is SceneType.RGBIC:
+        return apply_speed_rgbic(scene.blob, scene.speed, speed)
+    return apply_speed_v5(scene.blob, scene.speed, speed)
 
 
 def _upload_bytes(scene: Scene, speed: SpeedLevel | None) -> bytes:
