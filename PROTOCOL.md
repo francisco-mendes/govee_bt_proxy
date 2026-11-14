@@ -68,8 +68,10 @@ A missing answer to either step raises `HandshakeError` after the handshake time
 Segment masks: bits 0..5 are the six ring segments, bits 6..13 the center.
 `RING` is `3F 00 00`, `CENTER` is `C0 3F 00`, `ALL` is `FF 3F 00`.
 
-A temperature frame sent without segments carries `FF FF FF` in the mask position. That is not `ALL`
-(`FF 3F 00`). **Unverified:** whether the two differ on the lamp.
+The whole-lamp temperature frame carries the `ALL` mask. **Observed** (by eye, two rounds, 2700 K from all red):
+`ALL` (`FF 3F 00`) turned both zones warm white (L1). The mask `FF FF FF`, used before, turned only the center
+white and switched the ring off (L4, and L2 earlier). So did two frames, `RING` then `CENTER` (L2), and `CENTER`
+then `RING` (L3). The MODE read reported 2700 K in every case, so it cannot tell these apart.
 
 ### Observations on L2 (verified)
 
@@ -265,6 +267,24 @@ names the flags by position.
 
 **Unverified:** that flag2 never matters, the rule on L2, L3 and L4 for the four new triples, and the zone behavior
 while a scene is playing.
+
+**Observed on all four lamps** (by eye, two rounds; each lamp first set to center only, then to ring only, then
+one command): what other commands do to a zone that is off.
+
+| Command | Lamp | From center only | From ring only |
+| --- | --- | --- | --- |
+| color, whole lamp | L1 | stays center only | stays ring only |
+| brightness | L3 | stays center only | stays ring only |
+| scene (Rainbow) | L4 | both lit | both lit |
+| temperature, old mask `FF FF FF` | L2 | center only, white | center only, white: the center lights and the ring goes off (three more rounds at 25 % brightness) |
+
+So color and brightness keep the zones, a scene lights both, and the old-mask temperature left center only.
+
+**Observed with the `ALL`-mask temperature** (by eye, three rounds, 2700 K): from center only (L1), the center
+turned white and the ring stayed off; from ring only (L2), the center turned white and the ring went off, and the
+next whole-lamp color lit both zones (L1 stayed center only). From both zones lit, both turn white (see
+"Commands"). So a temperature keeps both and center only, and turns ring only into center only, after which the
+next color lights both zones.
 
 **No zone state can be read back.** The zone read `36` returns all zeros on every observation, and the MODE reply
 does not change with a zone frame. So a zone command is confirmed only as power on or off (see "Confirmation").

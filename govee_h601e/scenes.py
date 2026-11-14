@@ -245,8 +245,9 @@ def read_library(source: Traversable) -> tuple[Scene, ...]:
 
 @functools.cache
 def bundled_library() -> tuple[Scene, ...]:
-    """The library shipped inside the package. Read and parsed once per process."""
-    return read_library(resources.files("govee_h601e") / "data" / BUNDLED_LIBRARY_NAME)
+    """The library shipped inside the package. Read and parsed once per process. The package may be vendored under
+    another name: the data is found through the package that holds this module."""
+    return read_library(resources.files(__package__) / "data" / BUNDLED_LIBRARY_NAME)
 
 
 def find(library: Sequence[Scene], name: str) -> Scene:

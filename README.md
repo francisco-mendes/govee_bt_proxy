@@ -136,6 +136,48 @@ Every subcommand except `gatt` reports `ok` or `FAIL` per lamp, as the control C
 whole plan before it connects to any lamp; a missing scene in the library fails the round with nothing connected.
 Its lamps play concurrently, and one lamp's failure does not stop the others.
 
+## Home Assistant
+
+`custom_components/govee_h601e/` is a native Home Assistant integration that reuses this package. Its `core` entry is
+a relative symlink to `govee_h601e/`. The only supported install is a manual copy with dereferenced links, so the
+package travels with the integration. HACS and zip downloads keep the symlink as a dangling link and do not work:
+
+    cp -rL custom_components/govee_h601e /config/custom_components/
+
+Home Assistant reaches the lamps through its Bluetooth stack. Four lamps hold four connections at once, so an ESPHome
+Bluetooth proxy must have at least four connection slots, and each lamp uses one of them.
+
+Lamps are found by advertisement: a device whose local name starts with `GVH601E` is offered for setup. One config
+entry is one lamp; the entry title is the advertised name.
+
+Each lamp has three entities:
+
+- `light`: on/off, brightness, RGB, color temperature 2200-6500 K, and an effect list of the library scenes.
+- `select` Zone: `center`, `ring` or `both`. Sends the zone frame.
+- `select` Speed: `slow`, `medium` or `fast`.
+
+Behavior the lamp does not report:
+
+- The lamp cannot be read for its zone or RGB. Those entities show the last value sent, and the Zone select is restored
+  after a Home Assistant restart. It is unknown until first set.
+- Whole-lamp commands change the zone as the lamp does: a color or brightness change leaves the zone alone, a
+  color temperature keeps `both` and `center` but turns `ring` into `center`, and a scene drives `both`. The Zone
+  select follows that rule. One known gap: after `ring` and a temperature, the lamp's next color lights both zones
+  while the select shows `center`.
+- Speed changes only a scene that is playing. If the lamp plays a scene that supports speed, changing the Speed select
+  replays that scene at the new speed. Otherwise nothing is sent and the select reverts. Starting an effect uses the
+  current Speed value when the scene supports speed.
+
+The state is polled every 30 s while connected. After a Bluetooth disconnect the entities become unavailable, and the
+lamp reconnects with a backoff of 5 s to 60 s, or at once when a new advertisement arrives.
+
+The HA tests use fake lamps and a pytest configuration at the repository root. They need their own environment, a
+CPython 3.14 venv that is git-ignored (`.venv-ha/`), with Home Assistant and the test plugin:
+
+    python3.14 -m venv .venv-ha
+    .venv-ha/bin/python -m pip install pytest-homeassistant-custom-component pycryptodome aiousbwatcher serialx
+    .venv-ha/bin/python -m pytest tests_ha -q
+
 ## Tests
 
 Offline, no Bluetooth:

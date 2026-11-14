@@ -85,15 +85,47 @@ class Answer:
 Check = Readback[Any] | Answer
 
 
+def _decode[T](reply: Reply, what: str, decode: Callable[[Reply], T]) -> T:
+    """Decode `reply`. A reply that does not decode is a NotConfirmedError naming what was read."""
+    try:
+        return decode(reply)
+    except ReplyError as exc:
+        raise NotConfirmedError(f"{what}: unreadable reply {reply.payload[:3].hex()} ({exc})") from exc
+
+
 async def confirm(session: Session, check: Check) -> None:
     """Send the confirming read and judge the answer. A reply that does not decode is a NotConfirmedError too."""
-    reply = await session.request(read(check.cmd))
-    try:
-        actual = check.decode(reply)
-    except ReplyError as exc:
-        raise NotConfirmedError(f"{check.what}: unreadable reply {reply.payload[:3].hex()} ({exc})") from exc
+    actual = _decode(await session.request(read(check.cmd)), check.what, check.decode)
     if isinstance(check, Readback) and not check.accept(actual):
         raise NotConfirmedError(f"{check.what}: the lamp reports {actual}")
+
+
+@dataclass(frozen=True)
+class LampState:
+    """What the lamp reports about itself: power, brightness, and its mode (color submode or scene).
+
+    `mode` is None when the MODE reply does not decode: power and brightness are still reported, and the caller
+    keeps what it knew about the mode.
+    """
+
+    power: bool
+    brightness: Percent
+    mode: ModeState | None
+
+
+async def read_state(session: Session) -> LampState:
+    """Read power, brightness and mode, one request each in that order. Sends no write.
+
+    Raises like any request when the lamp does not answer. A power or brightness reply that does not decode raises
+    NotConfirmedError; an undecodable mode reply gives `mode=None` instead.
+    """
+    on = _decode(await session.request(read(Command.POWER)), "power", power_state)
+    level = _decode(await session.request(read(Command.BRIGHTNESS)), "brightness", brightness_of)
+    try:
+        mode: ModeState | None = _decode(await session.request(read(Command.MODE)), "mode", mode_state)
+    except NotConfirmedError:
+        mode = None
+    return LampState(on, level, mode)
 
 
 def power_check(on: bool) -> Readback[bool]:

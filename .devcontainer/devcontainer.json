@@ -10,7 +10,7 @@
 			"installOhMyZsh": "false",
 			"upgradePackages": "true"
 		},
-		"ghcr.io/rio/features/chezmoi:1": {},
+		"ghcr.io/devcontainers-extra/features/mise:1": {}
 	},
 	"customizations": {
 		"vscode": {
@@ -27,6 +27,9 @@
 			]
 		}
 	},
+	"shutdownAction": "none",
+	"onCreateCommand": "sudo chown \"$(id -u):$(id -g)\" \"$HOME/.omp\" \"$HOME/.omp/agent\"",
+	"postStartCommand": "mise trust && mise bootstrap --adopt git@github.com:francisco-mendes/dotfiles.git --take-remote-all --yes",
 	"mounts": [
 		{
 			// Lamp names -> addresses (see README); kept out of git.
@@ -39,8 +42,5 @@
 			"source": "govee-omp",
 			"target": "/home/dev/.omp/agent/"
 		}
-	],
-	"shutdownAction": "none",
-	"onCreateCommand": "sudo chown \"$(id -u):$(id -g)\" \"$HOME/.omp\" \"$HOME/.omp/agent\"",
-	"postStartCommand": "chezmoi init git@github.com:francisco-mendes/dotfiles.git --apply && mise trust && mise bootstrap"
+	]
 }

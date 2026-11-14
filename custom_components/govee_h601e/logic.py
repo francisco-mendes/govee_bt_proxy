@@ -1,0 +1,133 @@
+"""Decisions the Home Assistant entities make, kept free of Home Assistant so they can be tested directly.
+
+Nothing here talks to a lamp. It maps what the library reports (LampState, ModeState) onto what the light shows,
+chooses which scene a speed change replays, and says which zone a command leaves behind.
+"""
+
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from .core.frames import ColorMode, ModeState, SceneMode
+from .core.programs import LampState
+from .core.scenes import Scene
+from .core.values import KELVIN_MAX, KELVIN_MIN, Kelvin, Percent, Rgb, SceneCode, SpeedLevel, ZoneState
+
+HA_BRIGHTNESS_MAX = 255
+
+WholeLampCommand = Literal["brightness", "color", "temperature", "scene"]
+
+
+@dataclass(frozen=True)
+class SceneIndex:
+    """The scenes the light offers as effects: every library scene with a known sender.
+
+    `by_name` keeps the library order. A label shared by several scenes is disambiguated with its category, then
+    with its code, so every effect name is unique and the same for the same library on every start.
+    """
+
+    by_name: dict[str, Scene]
+    names_by_code: dict[SceneCode, str]
+
+    def scene_for(self, mode: ModeState) -> Scene | None:
+        """The effect scene the lamp is playing, or None for a color mode or a code the library does not know."""
+        if not isinstance(mode, SceneMode):
+            return None
+        name = self.names_by_code.get(mode.code)
+        return None if name is None else self.by_name[name]
+
+
+def build_scene_index(library: Sequence[Scene]) -> SceneIndex:
+    senders = [scene for scene in library if scene.has_sender]
+    label_counts = Counter(scene.label for scene in senders)
+    by_name: dict[str, Scene] = {}
+    names_by_code: dict[SceneCode, str] = {}
+    for scene in senders:
+        name = scene.label
+        if label_counts[scene.label] > 1:
+            name = f"{scene.label} ({scene.category}, {scene.code.value:04X})"
+        if name in by_name:
+            raise ValueError(f"two scenes share the effect name {name!r}")
+        by_name[name] = scene
+        names_by_code[scene.code] = name
+    return SceneIndex(by_name, names_by_code)
+
+
+def speed_replay_scene(mode: ModeState, index: SceneIndex) -> Scene | None:
+    """The scene a speed change replays: the scene the lamp is playing, when its speed is adjustable.
+
+    None means the speed change sends nothing: the lamp is in a color mode, plays an unknown scene, or plays a
+    scene without speed.
+    """
+    scene = index.scene_for(mode)
+    if scene is None or not scene.speed_usable:
+        return None
+    return scene
+
+
+def scene_speed(scene: Scene, speed: SpeedLevel) -> SpeedLevel | None:
+    """The speed an effect starts with: the speed select's value when the scene has speed, else None."""
+    return speed if scene.speed_usable else None
+
+
+@dataclass(frozen=True)
+class LightView:
+    """What the light entity shows. `kelvin` is set only in temperature mode; `effect` only in scene mode."""
+
+    on: bool
+    brightness: int  # Home Assistant scale, 0..255
+    rgb: Rgb  # the last color sent: the lamp does not report its color
+    kelvin: int | None
+    effect: str | None
+
+
+INITIAL_LIGHT = LightView(on=False, brightness=HA_BRIGHTNESS_MAX, rgb=Rgb(255, 255, 255), kelvin=None, effect=None)
+
+
+def light_view_from(state: LampState, previous: LightView, index: SceneIndex) -> LightView:
+    """The light as the lamp reports it. A color mode (kelvin 0 or no temperature) keeps the last RGB sent. A reply
+    without a mode (`state.mode` is None) keeps the previous kelvin and effect too."""
+    kelvin: int | None = previous.kelvin
+    effect: str | None = previous.effect
+    mode = state.mode
+    if isinstance(mode, ColorMode):
+        kelvin = None if mode.kelvin is None else mode.kelvin.value
+        effect = None
+    elif mode is not None:
+        scene = index.scene_for(mode)
+        kelvin = None
+        effect = None if scene is None else index.names_by_code[scene.code]
+    return LightView(
+        on=state.power,
+        brightness=ha_brightness(state.brightness),
+        rgb=previous.rgb,
+        kelvin=kelvin,
+        effect=effect,
+    )
+
+
+def ha_brightness(percent: Percent) -> int:
+    return round(percent.value * HA_BRIGHTNESS_MAX / 100)
+
+
+def percent_from_ha(brightness: int) -> Percent:
+    """Home Assistant's 0..255 mapped to the lamp's 0..100. Zero stays zero; any level above zero stays above zero."""
+    if brightness <= 0:
+        return Percent(0)
+    return Percent(max(1, min(100, round(brightness * 100 / HA_BRIGHTNESS_MAX))))
+
+
+def kelvin_from_ha(kelvin: int) -> Kelvin:
+    return Kelvin(max(KELVIN_MIN, min(KELVIN_MAX, kelvin)))
+
+
+# Zone rule, observed on hardware (PROTOCOL.md "Zones"): color and brightness leave the zones alone, a scene lights
+# both, and a temperature keeps both and center only but turns ring only into center only. The select follows these
+# values; no zone frame is sent.
+def zone_after(command: WholeLampCommand, zone: ZoneState | None) -> ZoneState | None:
+    if command == "scene":
+        return ZoneState(center=True, ring=True)
+    if command == "temperature" and zone == ZoneState(center=False, ring=True):
+        return ZoneState(center=True, ring=False)
+    return zone

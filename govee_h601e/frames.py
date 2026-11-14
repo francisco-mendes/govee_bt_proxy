@@ -94,8 +94,6 @@ ZONE_FLAGS: Mapping[ZoneState, ZoneFlags] = MappingProxyType(
 COLOR_TYPE = 0x01  # second payload byte of a color MODE command
 COLOR_PADDING = bytes(5)  # unused bytes between the color and the segment mask
 WHITE = Rgb(255, 255, 255)
-# The mask a temperature frame carries when no segments are given: the whole lamp. Not Segments.ALL (FF 3F 00).
-WHOLE_LAMP_MASK = bytes((0xFF, 0xFF, 0xFF))
 KELVIN_STEP = 100
 SOLID_SPEED_BYTE = 0x32  # solid has no speed parameter; the lamp receives this fixed byte
 POWER_ON = b"\x01"
@@ -136,9 +134,11 @@ def _warm_rgb(kelvin: Kelvin) -> Rgb:
     return Rgb.from_hsv(_WARM_HUE, saturation, 1)
 
 
-def temperature(kelvin: Kelvin, segments: Segments | None = None) -> bytes:
-    """White at `kelvin` on `segments`. With no segments the mask is the whole lamp (WHOLE_LAMP_MASK)."""
-    mask = WHOLE_LAMP_MASK if segments is None else segments.mask_bytes()
+def temperature(kelvin: Kelvin, segments: Segments = Segments.ALL) -> bytes:
+    """White at `kelvin` on `segments`. Raises ValueError for the empty set of segments.
+
+    Observed: the ALL mask whitened both zones (L1); the mask FF FF FF whitened only the center (L2, L4)."""
+    mask = segments.mask_bytes()
     payload = (
         bytes((SubMode.COLOR, COLOR_TYPE))
         + WHITE.to_bytes()
