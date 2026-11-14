@@ -11,8 +11,10 @@ if TYPE_CHECKING:
     from .config import LampTable, Light, load_lamp_table, parse_lamp_table
     from .connector import Connector, Target
     from .errors import ConfigError, H601EError, HandshakeError, NoReplyError, NotConfirmedError, SceneError
-    from .frames import RingEffect
+    from .frames import ColorMode, ModeState, RingEffect, SceneMode
+    from .pool import LampPool
     from .programs import (
+        LampState,
         Program,
         brightness_program,
         breathe_program,
@@ -20,6 +22,7 @@ if TYPE_CHECKING:
         color_program,
         power_program,
         rainbow_program,
+        read_state,
         ring_effect_program,
         scene_program,
         solid_program,
@@ -33,14 +36,18 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Client",
+    "ColorMode",
     "ConfigError",
     "Connector",
     "H601EError",
     "HandshakeError",
     "Kelvin",
+    "LampPool",
     "LampResult",
+    "LampState",
     "LampTable",
     "Light",
+    "ModeState",
     "NoReplyError",
     "NotConfirmedError",
     "Percent",
@@ -50,6 +57,7 @@ __all__ = [
     "Scene",
     "SceneCode",
     "SceneError",
+    "SceneMode",
     "Seconds",
     "Segments",
     "Session",
@@ -69,6 +77,7 @@ __all__ = [
     "parse_lamp_table",
     "power_program",
     "rainbow_program",
+    "read_state",
     "ring_effect_program",
     "run_on_lights",
     "scene_frames",
@@ -80,14 +89,18 @@ __all__ = [
 
 _OWNERS = {
     "Client": "session",
+    "ColorMode": "frames",
     "ConfigError": "errors",
     "Connector": "connector",
     "H601EError": "errors",
     "HandshakeError": "errors",
     "Kelvin": "values",
+    "LampPool": "pool",
     "LampResult": "runner",
+    "LampState": "programs",
     "LampTable": "config",
     "Light": "config",
+    "ModeState": "frames",
     "NoReplyError": "errors",
     "NotConfirmedError": "errors",
     "Percent": "values",
@@ -97,6 +110,7 @@ _OWNERS = {
     "Scene": "scenes",
     "SceneCode": "values",
     "SceneError": "errors",
+    "SceneMode": "frames",
     "Seconds": "values",
     "Segments": "values",
     "Session": "session",
@@ -116,6 +130,7 @@ _OWNERS = {
     "parse_lamp_table": "config",
     "power_program": "programs",
     "rainbow_program": "programs",
+    "read_state": "programs",
     "ring_effect_program": "programs",
     "run_on_lights": "runner",
     "scene_frames": "scenes",

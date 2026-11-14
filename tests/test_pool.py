@@ -113,5 +113,104 @@ class Concurrency(unittest.IsolatedAsyncioTestCase):
         await pool.close()
 
 
+class Reopen(unittest.IsolatedAsyncioTestCase):
+    async def test_reopen_replaces_a_session_whose_link_is_believed_up(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        async with pool.session(L1.address, "L1") as first:
+            pass
+        await pool.reopen(L1.address, "L1")
+        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
+        async with pool.session(L1.address, "L1") as second:
+            pass
+        self.assertIsNot(first, second)
+        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
+        await pool.close()
+
+    async def test_reopen_of_a_lamp_never_connected_connects_it(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        await pool.reopen(L1.address, "L1")
+        self.assertEqual((lamp.connects, lamp.disconnects), (1, 0))
+        await pool.close()
+
+    async def test_reopen_waits_for_a_command_in_progress_on_the_same_lamp(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        async with pool.session(L1.address, "L1"):
+            reopening = asyncio.create_task(pool.reopen(L1.address, "L1"))
+            await asyncio.sleep(0.05)
+            self.assertFalse(reopening.done())
+            self.assertEqual((lamp.connects, lamp.disconnects), (1, 0))
+        await reopening
+        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
+        await pool.close()
+
+    async def test_a_reopen_whose_connect_fails_leaves_the_old_link_closed_and_the_next_command_reconnects(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        async with pool.session(L1.address, "L1"):
+            pass
+        lamp.fail_connect = TimeoutError("no link")
+        with self.assertRaises(TimeoutError):
+            await pool.reopen(L1.address, "L1")
+        self.assertEqual((lamp.connects, lamp.disconnects), (1, 1))
+        lamp.fail_connect = None
+        async with pool.session(L1.address, "L1"):
+            pass
+        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
+        await pool.close()
+
+
+class Release(unittest.IsolatedAsyncioTestCase):
+    async def test_release_closes_only_that_lamp_and_a_later_command_reconnects_it(self) -> None:
+        one, two = FakeLamp(), FakeLamp()
+        pool = _pool({L1.address: one, L2.address: two})
+        await pool.open(L1.address, "L1")
+        await pool.open(L2.address, "L2")
+        await pool.release(L1.address)
+        self.assertEqual((one.disconnects, two.disconnects), (1, 0))
+        async with pool.session(L2.address, "L2"):
+            pass
+        self.assertEqual((two.connects, two.disconnects), (1, 0))
+        async with pool.session(L1.address, "L1"):
+            pass
+        self.assertEqual((one.connects, one.disconnects), (2, 1))
+        await pool.close()
+
+    async def test_release_of_a_lamp_with_no_session_does_nothing(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        await pool.release(L1.address)
+        self.assertEqual((lamp.connects, lamp.disconnects), (0, 0))
+        await pool.close()
+
+    async def test_release_waits_for_a_command_in_progress_on_that_lamp(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        async with pool.session(L1.address, "L1"):
+            releasing = asyncio.create_task(pool.release(L1.address))
+            await asyncio.sleep(0.05)
+            self.assertFalse(releasing.done())
+            self.assertEqual(lamp.disconnects, 0)
+        await releasing
+        self.assertEqual(lamp.disconnects, 1)
+        await pool.close()
+
+    async def test_a_command_queued_behind_a_release_reconnects_into_a_slot_close_still_reaches(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        async with pool.session(L1.address, "L1"):
+            releasing = asyncio.create_task(pool.release(L1.address))
+            await asyncio.sleep(0)
+            queued = asyncio.create_task(pool.open(L1.address, "L1"))
+            await asyncio.sleep(0.01)
+        await asyncio.gather(releasing, queued)
+        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
+        await pool.close()
+        self.assertEqual((lamp.disconnects, lamp.connected), (2, False))
+
+
+
 if __name__ == "__main__":
     unittest.main()

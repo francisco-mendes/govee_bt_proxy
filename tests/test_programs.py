@@ -10,10 +10,10 @@ import asyncio
 import unittest
 
 import support  # noqa: F401
-from support import FakeLamp, fast_session, fast_timing
+from support import SCENE_AT_START, FakeLamp, fast_session, fast_timing
 from govee_h601e import frames, programs
 from govee_h601e.errors import NoReplyError, NotConfirmedError, ReplyError, SceneError
-from govee_h601e.frames import Command, RingEffect, SubMode, power, read
+from govee_h601e.frames import ColorMode, Command, RingEffect, SceneMode, SubMode, power, read
 from govee_h601e.programs import (
     BASELINE_SETTLE,
     POWER_SETTLE,
@@ -27,7 +27,7 @@ from govee_h601e.programs import (
     ring_temperature_then_center_color_program,
 )
 from govee_h601e.scenes import bundled_library, find, scene_frames
-from govee_h601e.values import Kelvin, Percent, Rgb, Seconds, Segments, SpeedByte, SpeedLevel, ZoneState
+from govee_h601e.values import Kelvin, Percent, Rgb, SceneCode, Seconds, Segments, SpeedByte, SpeedLevel, ZoneState
 
 TOLERANCE = 0.02
 OFF = ZoneState(center=False, ring=False)
@@ -361,6 +361,39 @@ class VerifiedPauses(unittest.TestCase):
     def test_scene_pauses_are_pinned_to_the_verified_values(self) -> None:
         self.assertEqual((programs.POWER_SETTLE, programs.BASELINE_SETTLE), (0.3, 0.3))
         self.assertEqual((programs.UPLOAD_GAP, programs.SELECT_SETTLE), (0.05, 0.3))
+
+
+
+class ReadState(unittest.IsolatedAsyncioTestCase):
+    async def test_three_reads_in_order_decode_into_the_lamp_state(self) -> None:
+        lamp = FakeLamp(power=True, brightness=40, mode=bytes((SubMode.COLOR, 0x0F, 0xA0)))
+        state = await _read_state(lamp)
+        self.assertEqual(state, programs.LampState(True, Percent(40), ColorMode(Kelvin(4000))))
+        self.assertEqual(lamp.frames, [read(Command.POWER), read(Command.BRIGHTNESS), read(Command.MODE)])
+
+    async def test_a_scene_mode_and_a_zero_color_field_decode(self) -> None:
+        scene = await _read_state(FakeLamp(mode=SCENE_AT_START))
+        self.assertEqual(scene.mode, SceneMode(SceneCode(0x1234)))
+        color = await _read_state(FakeLamp(mode=bytes((SubMode.COLOR, 0, 0))))
+        self.assertEqual(color.mode, ColorMode(None))
+
+    async def test_an_undecodable_power_reply_is_a_not_confirmed_error(self) -> None:
+        with self.assertRaisesRegex(NotConfirmedError, "power: unreadable reply"):
+            await _read_state(FakeLamp(read_payloads={Command.POWER: bytes((7,))}))
+
+    async def test_an_undecodable_mode_reply_keeps_power_and_brightness_with_no_mode(self) -> None:
+        lamp = FakeLamp(power=True, brightness=40, read_payloads={Command.MODE: bytes((0x0A, 0, 0))})
+        state = await _read_state(lamp)
+        self.assertEqual(state, programs.LampState(True, Percent(40), None))
+
+    async def test_a_silent_lamp_raises_the_request_error(self) -> None:
+        with self.assertRaisesRegex(NoReplyError, "no reply to READ 0x01"):
+            await _read_state(FakeLamp(answer_reads=False), timing=fast_timing(request_timeout=0.05))
+
+
+async def _read_state(lamp: FakeLamp, timing=None):  # type: ignore[no-untyped-def]
+    async with fast_session(lamp, timing=timing) as session:
+        return await programs.read_state(session)
 
 
 

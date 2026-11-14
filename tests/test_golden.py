@@ -1,7 +1,8 @@
 """Golden wire bytes: every frame family must still equal the bytes captured from the pre-refactor module.
 
-The expected values live in golden_data.py. They were captured once, offline, and must not be edited to
-make a failing test pass; a mismatch means the port changed the wire.
+The expected values live in golden_data.py. They were captured offline from the pre-refactor module, except the `temp`
+entries, which carry the ALL mask on purpose after the hardware check (PROTOCOL.md, "Commands"). Otherwise a mismatch
+means the port changed the wire: do not edit the expected values to make a failing test pass.
 """
 
 import unittest
@@ -54,10 +55,9 @@ class GoldenFrames(unittest.TestCase):
         for index, want in GOLDEN["color_seg"].items():
             self.assertEqual(hx(frames.color(Rgb(1, 2, 3), Segments.ring_segment(int(index)))), want, index)
 
-    def test_temperature_whole_lamp_and_masked(self) -> None:
+    def test_temperature_whole_lamp(self) -> None:
         for kelvin, want in GOLDEN["temp"].items():
             self.assertEqual(hx(frames.temperature(Kelvin(int(kelvin)))), want, kelvin)
-            self.assertEqual(hx(frames.temperature(Kelvin(int(kelvin)), None)), want, kelvin)
 
     def test_solid_ignores_speed_and_matches_the_default(self) -> None:
         for key, want in GOLDEN["fx"].items():

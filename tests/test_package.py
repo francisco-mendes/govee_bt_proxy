@@ -3,11 +3,17 @@
 import ast
 import importlib
 import importlib.metadata
+import shutil
+import subprocess
+import sys
+import tempfile
 import tomllib
 import unittest
+from pathlib import Path
 
 import support
 import govee_h601e
+from govee_h601e.scenes import bundled_library
 
 
 def _version(text: str) -> tuple[int, ...]:
@@ -65,6 +71,24 @@ class PublicApi(unittest.TestCase):
 
     def test_lazy_owner_table_covers_exactly_the_exports(self) -> None:
         self.assertEqual(set(govee_h601e._OWNERS), set(govee_h601e.__all__))
+
+
+class Vendoring(unittest.TestCase):
+    def test_the_bundled_library_loads_when_the_package_is_imported_under_another_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(
+                support.ROOT / "govee_h601e", Path(tmp) / "vendored_h601e", ignore=shutil.ignore_patterns("__pycache__")
+            )
+            code = (
+                "import sys; sys.modules['govee_h601e'] = None; sys.path.insert(0, sys.argv[1]);"
+                " from vendored_h601e.scenes import bundled_library; print(len(bundled_library()))"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", code, tmp], capture_output=True, text=True, timeout=120, check=False
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(int(result.stdout), len(bundled_library()))
+
 
 
 if __name__ == "__main__":

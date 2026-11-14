@@ -1,4 +1,8 @@
-"""Wire bytes captured once from the pre-refactor module. Hex strings, one entry per frame family."""
+"""Wire bytes captured offline from the pre-refactor module. Hex strings, one entry per frame family.
+
+The `temp` entries carry the ALL mask (`ff 3f 00`). That mask was changed on purpose after the hardware check
+(PROTOCOL.md, "Commands"): the old mask `FF FF FF` whitened only the center. These entries were updated deliberately.
+"""
 
 GOLDEN = {'frame': {'empty_33_01': '3301000000000000000000000000000000000032',
            'aa_36': 'aa3600000000000000000000000000000000009c',
@@ -27,10 +31,10 @@ GOLDEN = {'frame': {'empty_33_01': '3301000000000000000000000000000000000032',
                '3': '330515010102030000000000080000000000002a',
                '4': '3305150101020300000000001000000000000032',
                '5': '3305150101020300000000002000000000000002'},
- 'temp': {'2200': '33051501ffffff0898ffca99ffffff000000001e',
-          '2700': '33051501ffffff0a8cffd0a5ffffff000000002e',
-          '4000': '33051501ffffff0fa0ffe0c4ffffff0000000056',
-          '6500': '33051501ffffff1964ffffffffffff00000000a0'},
+ 'temp': {'2200': '33051501ffffff0898ffca99ff3f000000000021',
+          '2700': '33051501ffffff0a8cffd0a5ff3f000000000011',
+          '4000': '33051501ffffff0fa0ffe0c4ff3f000000000069',
+          '6500': '33051501ffffff1964ffffffff3f00000000009f'},
  'fx': {'solid|255,0,0|None': '33500d0001000008000101320101ff00000000aa',
         'solid|255,0,0|16': '33500d0001000008000101320101ff00000000aa',
         'solid|255,0,0|255': '33500d0001000008000101320101ff00000000aa',

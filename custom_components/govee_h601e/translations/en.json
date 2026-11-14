@@ -1,0 +1,43 @@
+{
+  "config": {
+    "flow_title": "Govee H601E {name}",
+    "step": {
+      "user": {
+        "title": "Choose a Govee H601E lamp",
+        "description": "Lamps in range that are not set up yet.",
+        "data": {
+          "address": "Lamp"
+        }
+      },
+      "bluetooth_confirm": {
+        "title": "Set up {name}",
+        "description": "Do you want to set up the Govee H601E lamp {name}?"
+      }
+    },
+    "abort": {
+      "already_configured": "This lamp is already set up.",
+      "no_devices_found": "No Govee H601E lamps are in range. Power the lamp on and try again.",
+      "lamp_not_found": "The lamp is no longer in range. Power the lamp on and try again."
+    }
+  },
+  "entity": {
+    "select": {
+      "zone": {
+        "name": "Zone",
+        "state": {
+          "center": "Center",
+          "ring": "Ring",
+          "both": "Both"
+        }
+      },
+      "speed": {
+        "name": "Speed",
+        "state": {
+          "slow": "Slow",
+          "medium": "Medium",
+          "fast": "Fast"
+        }
+      }
+    }
+  }
+}
