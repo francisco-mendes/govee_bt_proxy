@@ -1,17 +1,19 @@
 """The connection and state of each lamp, shared by its entities.
 
-One Hub per Home Assistant instance holds the LampPool (and so the Connector's connect lock) for every lamp. Each
-config entry owns a Lamp: it keeps the lamp connected, polls its state, reconnects after a drop, and holds what the
-entities show. Commands go through `Lamp.send`, which runs a library program on the lamp's session and turns
-library errors into HomeAssistantError.
+One Hub per Home Assistant instance holds the LampPool and the connect locks for every lamp. Each config entry owns a
+Lamp: it keeps the lamp connected, polls its state, reconnects after a drop, and holds what the entities show.
+Commands go through `Lamp.send`, which runs a library program on the lamp's session and turns library errors into
+HomeAssistantError.
 """
 
 import asyncio
 import contextlib
 import logging
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from bleak.backends.device import BLEDevice
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
@@ -41,6 +43,21 @@ _LOGGER = logging.getLogger(__name__)
 _LINK_LOST = (NoReplyError, *TRANSPORT_ERRORS)
 
 
+class NotInRange(ConnectionError):
+    """No adapter or proxy hears the lamp right now, so there was nothing to connect to. An advertisement from the lamp
+    is the sign that this has changed."""
+
+
+async def _read_state(session: Session) -> LampState:
+    """read_state, asked once more when the lamp leaves a read unanswered. One missed reply does not mean the link is
+    gone; letting it through would mark the lamp unavailable and reconnect it."""
+    try:
+        return await read_state(session)
+    except NoReplyError as exc:
+        _LOGGER.debug("%s: %s; reading the state again", session.name, exc)
+        return await read_state(session)
+
+
 class Hub:
     """What all lamps share: the pool, the scene index, and the lamps by address."""
 
@@ -48,7 +65,16 @@ class Hub:
         self.hass = hass
         self.scenes = scenes
         self.lamps: dict[str, Lamp] = {}
-        self.pool = LampPool(Connector(connect=self._connect))
+        # serialize_connects is off: the Connector's single lock would let a lamp that is switched off hold up the
+        # reconnect of every other lamp. Neither bleak nor bleak-retry-connector serializes connects, and BlueZ rejects
+        # a second LE connect on one adapter with org.bluez.Error.InProgress, so `connect_lock` serializes them per
+        # adapter or proxy instead.
+        self.connect_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.pool = LampPool(Connector(connect=self._connect, serialize_connects=False))
+
+    def connect_lock(self, device: BLEDevice) -> asyncio.Lock:
+        """The lock for the adapter or proxy that makes the connect: the scanner source the BLE device came from."""
+        return self.connect_locks[device.details["source"]]
 
     async def _connect(self, target: Any) -> Client:
         """The Connector's connect function: the lamp registered under this address establishes its link."""
@@ -67,7 +93,6 @@ class Lamp:
         self.zone: ZoneState | None = None  # the lamp cannot report zones: this is the last value sent
         self.speed: SpeedLevel = SpeedLevel.MEDIUM
         self._client: Client | None = None
-        self._dropped: Client | None = None  # the client whose link dropped last
         self._closing = False
         self._reconnect: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()  # set by an advertisement, so a backoff sleep ends early
@@ -119,7 +144,8 @@ class Lamp:
         self.schedule_reconnect()
 
     async def close(self) -> None:
-        """Stop the timers and reconnects, then disconnect this lamp. Called when its config entry unloads."""
+        """Stop the timers and reconnects, then disconnect this lamp. Called when Home Assistant stops and when the
+        config entry unloads, so a second call finds nothing left to do."""
         self._closing = True
         for unsubscribe in self._unsubscribe:
             unsubscribe()
@@ -134,33 +160,41 @@ class Lamp:
     # Connection
 
     async def establish(self) -> Client:
-        """Connect to the lamp: a fresh BLE device lookup, then the bleak-retry-connector link."""
-        device = bluetooth.async_ble_device_from_address(self.hub.hass, self.address, connectable=True)
+        """Connect to the lamp: a fresh BLE device lookup, then the bleak-retry-connector link. Each retry inside the
+        connect looks the device up again, so it goes through the adapter or proxy that hears the lamp by then."""
+        device = self._ble_device()
         if device is None:
-            raise ConnectionError(f"{self.address} is not in range")
-        client = await establish_connection(
-            BleakClientWithServiceCache,
-            device,
-            self.name,
-            disconnected_callback=self._on_disconnect,
-        )
+            raise NotInRange(f"{self.address} is not in range")
+        async with self.hub.connect_lock(device):
+            client = await establish_connection(
+                BleakClientWithServiceCache,
+                device,
+                self.name,
+                disconnected_callback=self._on_disconnect,
+                ble_device_callback=lambda: self._ble_device() or device,
+            )
+
         self._client = client
         return client
 
+    def _ble_device(self) -> BLEDevice | None:
+        return bluetooth.async_ble_device_from_address(self.hub.hass, self.address, connectable=True)
+
     @callback
     def _on_disconnect(self, client: Any) -> None:
-        """The link dropped. Only the current client counts: an older link closing late is ignored."""
+        """The link dropped. Only the current client counts: an older link closing late is ignored. The pool marks
+        the session on this link dead, so the reconnect replaces it, unless a command already has."""
         if self._closing or client is not self._client:
             return
         _LOGGER.debug("%s disconnected", self.address)
-        self._dropped = client
+        self.hub.pool.link_lost(self.address, ConnectionError(f"{self.name}: the link dropped"))
         self._set_available(False)
         self.schedule_reconnect()
 
     @callback
-    def _on_advertisement(self, _info: BluetoothServiceInfoBleak) -> None:
-        """Every advertisement from the lamp: while it is unavailable, it ends a reconnect backoff early."""
-        if not self.available:
+    def _on_advertisement(self, info: BluetoothServiceInfoBleak) -> None:
+        """Every connectable advertisement from the lamp. While unavailable, it may end a reconnect backoff early."""
+        if info.connectable and not self.available:
             self._wake.set()
             self.schedule_reconnect()
 
@@ -175,21 +209,29 @@ class Lamp:
         )
 
     async def _reconnect_loop(self) -> None:
-        attempt = 0
+        failures = 0
         while not self._closing:
             self._wake.clear()
             try:
-                if self._client is not None and self._client is self._dropped:
-                    await self.hub.pool.reopen(self.address, self.name)
-                else:
-                    await self.hub.pool.open(self.address, self.name)
+                await self.hub.pool.open(self.address, self.name)
             except Exception as exc:  # noqa: BLE001 - a retry loop must outlive any connect failure
-                delay = RECONNECT_DELAYS[min(attempt, len(RECONNECT_DELAYS) - 1)]
-                _LOGGER.debug("%s connect failed (%s); retry in %s s", self.address, exc, delay)
-                attempt += 1
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self._wake.wait(), delay)
+                delay = RECONNECT_DELAYS[min(failures, len(RECONNECT_DELAYS) - 1)]
+                # One warning per outage; the retries after it are debug, the connect that ends it is info.
+                log = _LOGGER.debug if failures else _LOGGER.warning
+                log("%s: connect failed (%r); retrying in %s s", self.address, exc, delay)
+                failures += 1
+                if isinstance(exc, NotInRange):
+                    # Nothing heard the lamp, so an advertisement from it may mean it is back: it ends the wait early.
+                    self._wake.clear()
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._wake.wait(), delay)
+                else:
+                    # HA still lists the lamp (possibly from a stale advertisement) and the connect failed;
+                    # advertisements arrive continually and say nothing new, so the full delay runs.
+                    await asyncio.sleep(delay)
                 continue
+            if failures:
+                _LOGGER.info("%s: connected after %d failed attempts", self.address, failures)
             # This task ends with the poll, so a failed poll must be able to start a new reconnect loop.
             self._reconnect = None
             self._set_available(True)
@@ -223,7 +265,7 @@ class Lamp:
 
     async def refresh(self) -> LampState:
         """Read the lamp's power, brightness and mode, and update the light from them."""
-        state = await self.call(read_state)
+        state = await self.call(_read_state)
         self.set_light(light_view_from(state, self.light, self.hub.scenes))
         return state
 

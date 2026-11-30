@@ -40,13 +40,14 @@ class SceneIndex:
 
 def build_scene_index(library: Sequence[Scene]) -> SceneIndex:
     senders = [scene for scene in library if scene.has_sender]
-    label_counts = Counter(scene.label for scene in senders)
+    labels = [" ".join(scene.label.split()) for scene in senders]
+    label_counts = Counter(labels)
     by_name: dict[str, Scene] = {}
     names_by_code: dict[SceneCode, str] = {}
-    for scene in senders:
-        name = scene.label
-        if label_counts[scene.label] > 1:
-            name = f"{scene.label} ({scene.category}, {scene.code.value:04X})"
+    for scene, label in zip(senders, labels):
+        name = label
+        if label_counts[label] > 1:
+            name = f"{label} ({scene.category}, {scene.code.value:04X})"
         if name in by_name:
             raise ValueError(f"two scenes share the effect name {name!r}")
         by_name[name] = scene
@@ -54,13 +55,15 @@ def build_scene_index(library: Sequence[Scene]) -> SceneIndex:
     return SceneIndex(by_name, names_by_code)
 
 
-def speed_replay_scene(mode: ModeState, index: SceneIndex) -> Scene | None:
+def speed_replay_scene(state: LampState, index: SceneIndex) -> Scene | None:
     """The scene a speed change replays: the scene the lamp is playing, when its speed is adjustable.
 
-    None means the speed change sends nothing: the lamp is in a color mode, plays an unknown scene, or plays a
-    scene without speed.
+    None means the speed change sends nothing: the lamp is off (a replay would turn it on), its mode is unknown, it is
+    in a color mode, plays an unknown scene, or plays a scene without speed.
     """
-    scene = index.scene_for(mode)
+    if not state.power or state.mode is None:
+        return None
+    scene = index.scene_for(state.mode)
     if scene is None or not scene.speed_usable:
         return None
     return scene

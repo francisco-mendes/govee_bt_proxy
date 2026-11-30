@@ -4,10 +4,12 @@ Each config entry is one lamp. All lamps share one Hub, which holds the connecti
 """
 
 import asyncio
+from collections.abc import Callable
 
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
 from .const import DOMAIN
@@ -30,6 +32,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     lamp = Lamp(hub, address, entry.title)
     entry.runtime_data = lamp
     lamp.start()
+
+    stop_listener: Callable[[], None] | None = None
+
+    async def _disconnect_on_stop(_event: Event) -> None:
+        """Home Assistant does not unload entries when it stops: disconnect the lamp, so no link outlives it."""
+        nonlocal stop_listener
+        stop_listener = None  # Home Assistant has already removed a once-listener as it fired
+        await lamp.close()
+
+    stop_listener = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _disconnect_on_stop)
+
+    def _remove_stop_listener() -> None:
+        if stop_listener is not None:
+            stop_listener()
+
+    entry.async_on_unload(_remove_stop_listener)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

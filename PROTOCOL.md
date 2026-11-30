@@ -23,8 +23,10 @@ and not observed). Nothing else is claimed.
 | Handshake key | ASCII `MakingLifeSmarte` |
 
 BlueZ accepts one LE connect at a time (`org.bluez.Error.InProgress`). The `Connector` serializes connects
-through one lock and owns connect and disconnect. A `Session` works on a transport that is already connected;
-it starts notifications, runs the handshake and the heartbeat, and never connects or disconnects.
+through one lock (the Home Assistant integration turns it off and serializes connects per adapter or proxy instead,
+so lamps on different adapters or proxies connect in parallel) and owns connect and disconnect. A `Session` works
+on a transport that is already connected; it starts notifications, runs the handshake and the heartbeat, and never
+connects or disconnects.
 Sessions that are already open can be driven concurrently.
 
 ## Frame

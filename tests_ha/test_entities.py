@@ -87,6 +87,19 @@ async def test_stored_kelvin_is_the_one_the_lamp_will_report(hass: HomeAssistant
     assert hass.states.get(light).attributes["color_temp_kelvin"] == 4100
 
 
+async def test_stored_brightness_is_the_one_the_lamp_will_report(hass: HomeAssistant, set_up_lamp: SetUpLamp) -> None:
+    """100 of 255 is sent as 39 percent, which reads back as 99; the light keeps 99 so the next poll does not jump."""
+    entry = await set_up_lamp("L1")
+    light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
+
+    await call(hass, "light", "turn_on", {"entity_id": light, "brightness": 100})
+    assert hass.states.get(light).attributes["brightness"] == 99
+
+    await entry.runtime_data.refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(light).attributes["brightness"] == 99
+
+
 async def test_effect_is_a_library_scene_label(hass: HomeAssistant, set_up_lamp: SetUpLamp) -> None:
     await set_up_lamp("L1")
     light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
@@ -128,13 +141,19 @@ async def test_poll_reads_the_lamp_state(hass: HomeAssistant, set_up_lamp: SetUp
     assert state.attributes["brightness"] == 102
 
 
-async def test_zone_select_sets_the_zone_it_shows(hass: HomeAssistant, set_up_lamp: SetUpLamp) -> None:
+async def test_zone_select_sets_the_zone_it_shows_and_the_light_shows_on(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
     await set_up_lamp("L1")
+    light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
     zone = entity_id(hass, Platform.SELECT, ADDRESS, "zone")
     assert hass.states.get(zone).state == "unknown"
+    assert hass.states.get(light).state == "off"
 
     await call(hass, "select", "select_option", {"entity_id": zone, "option": "ring"})
     assert hass.states.get(zone).state == "ring"
+    assert ble.lamps[ADDRESS].power is True
+    assert hass.states.get(light).state == "on"
 
 
 async def test_temperature_turns_a_ring_only_zone_into_center(hass: HomeAssistant, set_up_lamp: SetUpLamp) -> None:
@@ -182,20 +201,55 @@ async def test_zone_and_speed_restore_their_last_option(hass: HomeAssistant, set
     assert hass.states.get(speed).state == "fast"
 
 
-async def test_speed_change_with_no_playing_scene_sends_nothing_and_reverts(
+async def test_speed_change_with_no_playing_scene_sends_nothing_and_keeps_the_choice(
     hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
 ) -> None:
     await set_up_lamp("L1")
     speed = entity_id(hass, Platform.SELECT, ADDRESS, "speed")
     assert hass.states.get(speed).state == "medium"
     lamp = ble.lamps[ADDRESS]
+    lamp.power = True
     before = len(lamp.frames)
 
     await call(hass, "select", "select_option", {"entity_id": speed, "option": "fast"})
 
-    assert hass.states.get(speed).state == "medium"
+    assert hass.states.get(speed).state == "fast"
     # Only the three read frames of read_state were sent; no scene frame.
     assert len(lamp.frames) - before == 3
+
+
+async def test_kept_speed_starts_the_next_effect(hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle) -> None:
+    await set_up_lamp("L1")
+    light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
+    speed = entity_id(hass, Platform.SELECT, ADDRESS, "speed")
+    scene = next(scene for scene in bundled_library() if scene.has_sender and scene.speed_usable)
+    lamp = ble.lamps[ADDRESS]
+    await call(hass, "select", "select_option", {"entity_id": speed, "option": "fast"})
+    before = len(lamp.frames)
+
+    await call(hass, "light", "turn_on", {"entity_id": light, "effect": scene.label})
+
+    fast = scene_frames(scene, SpeedLevel.FAST)
+    assert contains_run(lamp.frames[before:], [*fast.packets, fast.select])
+
+
+async def test_speed_change_on_an_off_lamp_leaves_it_off(hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle) -> None:
+    """The lamp still reports the scene it played before it was turned off; replaying it would turn the lamp on."""
+    await set_up_lamp("L1")
+    light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
+    speed = entity_id(hass, Platform.SELECT, ADDRESS, "speed")
+    scene = next(scene for scene in bundled_library() if scene.has_sender and scene.speed_usable)
+    lamp = ble.lamps[ADDRESS]
+    lamp.mode = bytes((SubMode.SCENE, scene.code.value & 0xFF, scene.code.value >> 8))
+    assert lamp.power is False
+    before = len(lamp.frames)
+
+    await call(hass, "select", "select_option", {"entity_id": speed, "option": "fast"})
+
+    assert len(lamp.frames) - before == 3
+    assert lamp.power is False
+    assert hass.states.get(light).state == "off"
+    assert hass.states.get(speed).state == "fast"
 
 
 async def test_speed_change_replays_the_playing_scene(hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle) -> None:
@@ -203,6 +257,7 @@ async def test_speed_change_replays_the_playing_scene(hass: HomeAssistant, set_u
     speed = entity_id(hass, Platform.SELECT, ADDRESS, "speed")
     scene = next(scene for scene in bundled_library() if scene.has_sender and scene.speed_usable)
     lamp = ble.lamps[ADDRESS]
+    lamp.power = True
     lamp.mode = bytes((SubMode.SCENE, scene.code.value & 0xFF, scene.code.value >> 8))
     before = len(lamp.frames)
 
