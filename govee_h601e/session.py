@@ -128,8 +128,20 @@ class Session:
 
     @property
     def link_failure(self) -> Exception | None:
-        """The write error that ended the heartbeat, or None while the link is believed to be up."""
+        """Why the link is known to be down: the write error that ended the heartbeat, or the error given to
+        fail_link(). None while the link is believed to be up."""
         return self._link_failure
+
+    def fail_link(self, error: Exception) -> None:
+        """Record that the link is down, learned outside the session (a transport's disconnect callback). Later
+        writes raise `error`, the heartbeat stops, and requests already waiting for a reply raise `error` at once.
+        A failure recorded earlier is kept."""
+        if self._link_failure is None:
+            self._link_failure = error
+        for future in self._pending.values():
+            if not future.done():
+                future.set_exception(error)
+                future.exception()  # mark it retrieved: a request still writing may never await this future
 
     async def __aenter__(self) -> Self:
         await self.open()
@@ -173,10 +185,11 @@ class Session:
             await asyncio.gather(task, return_exceptions=True)
         if self._notifying:
             self._notifying = False
-            try:
-                await self._transport.stop_notify(NOTIFY_UUID)
-            except TRANSPORT_ERRORS as exc:
-                log.warning("%s: stopping notifications failed", self.name, exc_info=exc)
+            if self._link_failure is None:  # on a link known to be down, stopping would only fail and be logged
+                try:
+                    await self._transport.stop_notify(NOTIFY_UUID)
+                except TRANSPORT_ERRORS as exc:
+                    log.warning("%s: stopping notifications failed", self.name, exc_info=exc)
 
     async def send(self, frame: bytes) -> None:
         """Write one frame without waiting for an answer."""
@@ -191,7 +204,8 @@ class Session:
     async def request(self, frame: bytes) -> Reply:
         """Write `frame` and return the lamp's reply with the same (proType, cmd).
 
-        Raises NoReplyError if no reply arrives within the request timeout.
+        Raises NoReplyError if no reply arrives within the request timeout, or the link failure at once if
+        fail_link() is called while the request waits.
 
         Replies are matched on (proType, cmd) only. A reply that arrives after its request timed out is
         ignored if it comes within the late-reply window: the next request with that key waits out the
@@ -212,6 +226,11 @@ class Session:
                 async with asyncio.timeout(limit):
                     return await future
             except TimeoutError:
+                # asyncio.timeout turns its cancellation into TimeoutError even when the future was completed in the
+                # same loop pass: that reply, or the fail_link() error, arrived first and wins. result() returns it
+                # or raises it. Only a future the timeout itself cancelled is a missing reply.
+                if future.done() and not future.cancelled():
+                    return future.result()
                 self._quarantine[key] = loop.time() + self._timing.late_reply_window
                 raise NoReplyError(f"no reply to {_describe(key)} within {limit:g} s") from None
         finally:
@@ -288,13 +307,13 @@ class Session:
         self._quarantine.pop(key, None)
 
     async def _heartbeat_loop(self) -> None:
-        """Send a heartbeat once no frame has been written for the heartbeat interval.
+        """Send a heartbeat once no frame has been written for the heartbeat interval, until the link is known down.
 
         A failed write is kept as the link failure, so the next command reports it with its own error type.
         """
         loop = asyncio.get_running_loop()
         try:
-            while True:
+            while self._link_failure is None:
                 idle = self._last_write + self._timing.heartbeat_interval - loop.time()
                 if idle > 0:
                     await asyncio.sleep(idle)
@@ -304,4 +323,5 @@ class Session:
                 self._last_write = loop.time()
         except TRANSPORT_ERRORS as exc:
             log.warning("%s: heartbeat write failed; the next command reports the lost link", self.name, exc_info=exc)
-            self._link_failure = exc
+            if self._link_failure is None:  # a failure that fail_link() recorded while the write was in flight wins
+                self._link_failure = exc

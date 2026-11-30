@@ -50,11 +50,21 @@ def test_duplicate_labels_are_disambiguated_with_category_and_code() -> None:
     assert set(index.by_name) == {f"Same ({scene.category}, {scene.code.value:04X})" for scene in (twin_a, twin_b)}
 
 
-def test_speed_change_replays_only_a_playing_speed_scene() -> None:
+def test_effect_names_collapse_whitespace() -> None:
+    scene = next(scene for scene in LIBRARY if scene.has_sender)
+    index = build_scene_index([replace(scene, label="Milky\xa0Way  Two")])
+    assert list(index.by_name) == ["Milky Way Two"]
+    assert "Milky Way" in INDEX.by_name
+
+
+def test_speed_change_replays_only_a_scene_with_speed_playing_on_a_lit_lamp() -> None:
     speed_scene = next(scene for scene in LIBRARY if scene.has_sender and scene.speed_usable)
-    assert speed_replay_scene(SceneMode(speed_scene.code), INDEX) == speed_scene
-    assert speed_replay_scene(ColorMode(kelvin=None), INDEX) is None
-    assert speed_replay_scene(ColorMode(kelvin=Kelvin(4000)), INDEX) is None
+    playing = LampState(power=True, brightness=Percent(50), mode=SceneMode(speed_scene.code))
+    assert speed_replay_scene(playing, INDEX) == speed_scene
+    assert speed_replay_scene(replace(playing, power=False), INDEX) is None
+    assert speed_replay_scene(replace(playing, mode=None), INDEX) is None
+    assert speed_replay_scene(replace(playing, mode=ColorMode(kelvin=None)), INDEX) is None
+    assert speed_replay_scene(replace(playing, mode=ColorMode(kelvin=Kelvin(4000))), INDEX) is None
 
 
 def test_zone_rule_for_whole_lamp_commands() -> None:

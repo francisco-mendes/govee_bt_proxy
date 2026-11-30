@@ -174,6 +174,30 @@ class ConnectSerialization(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts, ["AA", "BB"])
         self.assertEqual(good.disconnects, 1)
 
+    async def test_connects_to_different_lamps_overlap_when_serialization_is_off(self) -> None:
+        in_flight = 0
+        most = 0
+        lamps = {"AA": FakeLamp(), "BB": FakeLamp()}
+
+        async def slow_connect(target: object) -> FakeLamp:
+            nonlocal in_flight, most
+            in_flight += 1
+            most = max(most, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            lamp = lamps[str(target)]
+            await lamp.connect()
+            return lamp
+
+        connector = Connector(connect=slow_connect, timing=fast_timing(), serialize_connects=False)
+
+        async def use(address: str) -> None:
+            async with connector.session(address):
+                pass
+
+        await asyncio.gather(use("AA"), use("BB"))
+        self.assertEqual(most, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

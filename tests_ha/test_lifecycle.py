@@ -1,12 +1,16 @@
 """Connection lifecycle: reconnects, stale callbacks, backoff, setup races, unload, polling."""
 
 import asyncio
+import logging
+from collections.abc import Callable
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from bleak.exc import BleakError
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_ADDRESS, Platform
+from homeassistant.const import CONF_ADDRESS, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
@@ -21,6 +25,22 @@ from tests_ha.helpers import entity_id, until
 
 ADDRESS = ADDRESSES["L1"]
 OTHER = ADDRESSES["L2"]
+THIRD = ADDRESSES["L3"]
+
+
+def advertisement(connectable: bool = True) -> MagicMock:
+    """A service info from the lamp, as the stack hands it to advertisement callbacks."""
+    return MagicMock(spec=BluetoothServiceInfoBleak, connectable=connectable)
+
+
+def capture_advertisements(callbacks: list[Callable[..., None]]) -> Callable[..., object]:
+    """A stand-in for async_register_advertisement_callback that keeps each callback it is given."""
+
+    def register(_hass: HomeAssistant, callback: Callable[..., None], _address: str) -> object:
+        callbacks.append(callback)
+        return lambda: None
+
+    return register
 
 
 async def test_drop_reconnects_and_restores_availability(
@@ -31,6 +51,7 @@ async def test_drop_reconnects_and_restores_availability(
     connects = ble.connects
 
     ble.drop(ADDRESS)
+    await until(lambda: ble.lamps[ADDRESS].connected)
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert ble.connects == connects + 1
@@ -45,6 +66,7 @@ async def test_late_disconnect_of_an_older_link_causes_no_connect(
     await set_up_lamp("L1")
     light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
     ble.drop(ADDRESS)
+    await until(lambda: ble.lamps[ADDRESS].connected)
     await hass.async_block_till_done(wait_background_tasks=True)
     connects = ble.connects
 
@@ -59,7 +81,7 @@ async def test_failed_first_poll_still_ends_available(
     hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
 ) -> None:
     """A reconnect whose first poll fails must start another connect, or the lamp stays unavailable."""
-    failures = [NoReplyError("no answer")]
+    failures = [NoReplyError("no answer"), NoReplyError("no answer again")]
 
     async def flaky_read_state(session: object) -> object:
         if failures:
@@ -84,7 +106,9 @@ async def test_advertisement_ends_the_backoff_early(hass: HomeAssistant, set_up_
 
     with (
         patch("custom_components.govee_h601e.lamp.RECONNECT_DELAYS", (3600,)),
-        patch("custom_components.govee_h601e.lamp.bluetooth.async_register_advertisement_callback", side_effect=register),
+        patch(
+            "custom_components.govee_h601e.lamp.bluetooth.async_register_advertisement_callback", side_effect=register
+        ),
     ):
         await set_up_lamp("L1")
         ble.visible.discard(ADDRESS)
@@ -94,7 +118,7 @@ async def test_advertisement_ends_the_backoff_early(hass: HomeAssistant, set_up_
         await asyncio.sleep(0.05)  # the failed attempt reaches its backoff sleep
 
         ble.visible.add(ADDRESS)
-        callbacks[0](MagicMock(spec=BluetoothServiceInfoBleak))  # a new advertisement from the lamp
+        callbacks[0](advertisement())  # a new advertisement from the lamp
         await until(lambda: ble.lamps[ADDRESS].connected)
 
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -107,10 +131,12 @@ async def test_advertisement_replayed_during_setup_connects_once(
     """An advertisement that arrives while the lamp is being registered is handled, and the first connect succeeds."""
 
     def replay(_hass: HomeAssistant, callback: object, _address: str) -> object:
-        callback(MagicMock(spec=BluetoothServiceInfoBleak))
+        callback(advertisement())
         return lambda: None
 
-    with patch("custom_components.govee_h601e.lamp.bluetooth.async_register_advertisement_callback", side_effect=replay):
+    with patch(
+        "custom_components.govee_h601e.lamp.bluetooth.async_register_advertisement_callback", side_effect=replay
+    ):
         await set_up_lamp("L1")
 
     light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
@@ -139,8 +165,8 @@ async def test_a_command_that_loses_the_link_fails_then_the_lamp_reconnects(
         await hass.services.async_call("light", "turn_off", {"entity_id": light}, blocking=True)
     assert hass.states.get(light).state == "unavailable"
 
-    await hass.async_block_till_done(wait_background_tasks=True)
     await until(lambda: hass.states.get(light).state != "unavailable")
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert ble.connects == 2
 
 
@@ -157,7 +183,7 @@ async def test_unload_during_backoff_cancels_the_reconnect(
         await asyncio.sleep(0.05)
 
         assert await hass.config_entries.async_unload(entry.entry_id)
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await hass.async_block_till_done()
 
     assert ble.connects == 1
     assert DOMAIN not in hass.data
@@ -182,6 +208,7 @@ async def test_concurrent_setups_share_one_hub(hass: HomeAssistant, ble: FakeBle
         entry.add_to_hass(hass)
 
     results = await asyncio.gather(*(hass.config_entries.async_setup(entry.entry_id) for entry in entries))
+    await until(lambda: all(ble.lamps[address].connected for address in (ADDRESS, OTHER)))
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert results == [True, True]
@@ -194,7 +221,7 @@ async def test_concurrent_setups_share_one_hub(hass: HomeAssistant, ble: FakeBle
     assert ble.lamps[OTHER].connected is True
 
     assert await hass.config_entries.async_unload(entries[1].entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await hass.async_block_till_done()
     assert DOMAIN not in hass.data
     assert ble.lamps[OTHER].connected is False
 
@@ -217,7 +244,185 @@ async def test_unload_releases_the_lamp_and_closes_the_hub(
     assert ble.lamps[ADDRESS].connected is True
 
     assert await hass.config_entries.async_unload(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await hass.async_block_till_done()
 
     assert ble.lamps[ADDRESS].connected is False
     assert DOMAIN not in hass.data
+
+
+async def test_home_assistant_stop_disconnects_the_lamp(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle, caplog: pytest.LogCaptureFixture
+) -> None:
+    entry = await set_up_lamp("L1")
+    assert ble.lamps[ADDRESS].connected is True
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert ble.lamps[ADDRESS].connected is False
+    assert ble.connects == 1
+
+    # HA removes a once-listener as it fires, so unloading must not try to remove the stop listener again.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert [record for record in caplog.records if record.levelno >= logging.ERROR] == []
+
+
+async def test_one_unanswered_read_in_a_poll_keeps_the_link(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
+    """A poll asks again when the lamp leaves a read unanswered, instead of dropping a link that is up."""
+    await set_up_lamp("L1")
+    light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
+    ble.lamps[ADDRESS].power = True
+    failures = [NoReplyError("no answer")]
+
+    async def flaky_read_state(session: object) -> object:
+        if failures:
+            raise failures.pop()
+        return await read_state(session)  # type: ignore[arg-type]
+
+    with patch("custom_components.govee_h601e.lamp.read_state", new=flaky_read_state):
+        async_fire_time_changed(hass, dt_util.utcnow() + POLL_INTERVAL)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert failures == []
+    assert ble.connects == 1
+    assert hass.states.get(light).state == "on"
+
+
+async def test_a_link_known_down_without_a_disconnect_event_is_replaced_once(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
+    """The pool knows the link is down (as after a failed heartbeat write) but the stack reported no disconnect, so the
+    next poll replaces the session. Closing the old link then fires its disconnect callback, which must not replace the
+    new session a second time."""
+    await set_up_lamp("L1")
+    light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
+    hass.data[DOMAIN].pool.link_lost(ADDRESS, OSError("heartbeat write failed"))
+
+    async_fire_time_changed(hass, dt_util.utcnow() + POLL_INTERVAL)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert ble.connects == 2
+    assert ble.lamps[ADDRESS].connected is True
+    assert hass.states.get(light).state != "unavailable"
+
+
+async def test_an_outage_logs_one_warning_and_its_end_one_info(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="custom_components.govee_h601e")
+    with patch("custom_components.govee_h601e.lamp.RECONNECT_DELAYS", (0.01,)):
+        await set_up_lamp("L1")
+        ble.visible.discard(ADDRESS)
+        lookups = ble.lookups
+        ble.drop(ADDRESS)
+        await until(lambda: ble.lookups >= lookups + 3)  # three failed connects
+        ble.visible.add(ADDRESS)
+        await until(lambda: ble.lamps[ADDRESS].connected)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    levels = [record.levelno for record in caplog.records if record.name.startswith("custom_components.govee_h601e")]
+    assert [level for level in levels if level >= logging.INFO] == [logging.WARNING, logging.INFO]
+
+
+async def test_advertisements_do_not_cut_a_backoff_after_a_failed_connect(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
+    """A lamp that is heard but refuses every connect keeps its backoff: advertisements from it do not retry early."""
+    callbacks: list[Callable[..., None]] = []
+    with (
+        patch("custom_components.govee_h601e.lamp.RECONNECT_DELAYS", (3600,)),
+        patch(
+            "custom_components.govee_h601e.lamp.bluetooth.async_register_advertisement_callback",
+            side_effect=capture_advertisements(callbacks),
+        ),
+    ):
+        entry = await set_up_lamp("L1")
+        with patch(
+            "custom_components.govee_h601e.lamp.establish_connection", side_effect=BleakError("connect refused")
+        ) as refused:
+            ble.drop(ADDRESS)
+            await until(lambda: refused.await_count == 1)
+            await asyncio.sleep(0.05)  # the failed attempt reaches its backoff sleep
+
+            for _ in range(20):
+                callbacks[0](advertisement())
+                await asyncio.sleep(0)
+            await asyncio.sleep(0.05)
+
+            assert refused.await_count == 1  # no retry: the advertisements did not end the backoff
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_unconnectable_advertisement_does_not_end_the_backoff(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
+    """An advertisement the lamp cannot be connected through does not end a backoff."""
+    callbacks: list[Callable[..., None]] = []
+    with (
+        patch("custom_components.govee_h601e.lamp.RECONNECT_DELAYS", (3600,)),
+        patch(
+            "custom_components.govee_h601e.lamp.bluetooth.async_register_advertisement_callback",
+            side_effect=capture_advertisements(callbacks),
+        ),
+    ):
+        entry = await set_up_lamp("L1")
+        ble.visible.discard(ADDRESS)
+        lookups = ble.lookups
+        ble.drop(ADDRESS)
+        await until(lambda: ble.lookups > lookups)
+        await asyncio.sleep(0.05)  # the failed attempt reaches its backoff sleep
+
+        lookups = ble.lookups
+        for _ in range(20):
+            callbacks[0](advertisement(connectable=False))
+            await asyncio.sleep(0)
+        await asyncio.sleep(0.05)
+
+        assert ble.lookups == lookups  # no retry: the backoff held
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_connects_through_one_source_run_one_at_a_time(hass: HomeAssistant, ble: FakeBle) -> None:
+    """Lamps on one adapter or proxy connect one at a time; a lamp on another connects alongside them."""
+    ble.sources.update({ADDRESS: "hci0", OTHER: "hci0", THIRD: "hci1"})
+    gate = asyncio.Event()
+    in_flight: list[tuple[str, str]] = []  # (address, source) of each connect in progress
+    overlaps: list[str] = []  # sources where a connect started while another on that source was in progress
+
+    async def gated_establish(client_class: Any, device: Any, name: str, **kwargs: Any) -> object:
+        pending = (device.address, device.details["source"])
+        if any(source == pending[1] for _, source in in_flight):
+            overlaps.append(pending[1])
+        in_flight.append(pending)
+        try:
+            await gate.wait()
+            return await ble.establish(client_class, device, name, **kwargs)
+        finally:
+            in_flight.remove(pending)
+
+    entries = [
+        MockConfigEntry(domain=DOMAIN, unique_id=address, data={CONF_ADDRESS: address}, title=address)
+        for address in (ADDRESS, OTHER, THIRD)
+    ]
+    for entry in entries:
+        entry.add_to_hass(hass)
+
+    with patch("custom_components.govee_h601e.lamp.establish_connection", side_effect=gated_establish):
+        await asyncio.gather(*(hass.config_entries.async_setup(entry.entry_id) for entry in entries))
+        await until(lambda: len(in_flight) == 2)
+        await asyncio.sleep(0.05)  # a lamp on the busy adapter would be waiting here, not connecting
+        assert sorted(address for address, _ in in_flight) == sorted([ADDRESS, THIRD])
+
+        gate.set()
+        await until(lambda: all(ble.lamps[address].connected for address in (ADDRESS, OTHER, THIRD)))
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert overlaps == []
+
+        for entry in entries:
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

@@ -6,6 +6,7 @@ import unittest
 import support  # noqa: F401
 from support import L1, L2, FakeLamp, connector_for, fast_timing
 from govee_h601e.errors import NotConfirmedError
+from govee_h601e.frames import power
 from govee_h601e.pool import LampPool
 
 
@@ -113,52 +114,42 @@ class Concurrency(unittest.IsolatedAsyncioTestCase):
         await pool.close()
 
 
-class Reopen(unittest.IsolatedAsyncioTestCase):
-    async def test_reopen_replaces_a_session_whose_link_is_believed_up(self) -> None:
+class LinkLost(unittest.IsolatedAsyncioTestCase):
+    async def test_a_session_whose_link_was_reported_lost_is_replaced_by_the_next_command(self) -> None:
         lamp = FakeLamp()
         pool = _pool({L1.address: lamp})
         async with pool.session(L1.address, "L1") as first:
             pass
-        await pool.reopen(L1.address, "L1")
-        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
+        pool.link_lost(L1.address, ConnectionError("the link dropped"))
         async with pool.session(L1.address, "L1") as second:
             pass
         self.assertIsNot(first, second)
         self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
         await pool.close()
 
-    async def test_reopen_of_a_lamp_never_connected_connects_it(self) -> None:
+    async def test_a_command_running_when_its_link_is_reported_lost_fails_and_the_next_one_reconnects(self) -> None:
         lamp = FakeLamp()
         pool = _pool({L1.address: lamp})
-        await pool.reopen(L1.address, "L1")
-        self.assertEqual((lamp.connects, lamp.disconnects), (1, 0))
-        await pool.close()
-
-    async def test_reopen_waits_for_a_command_in_progress_on_the_same_lamp(self) -> None:
-        lamp = FakeLamp()
-        pool = _pool({L1.address: lamp})
-        async with pool.session(L1.address, "L1"):
-            reopening = asyncio.create_task(pool.reopen(L1.address, "L1"))
-            await asyncio.sleep(0.05)
-            self.assertFalse(reopening.done())
-            self.assertEqual((lamp.connects, lamp.disconnects), (1, 0))
-        await reopening
-        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
-        await pool.close()
-
-    async def test_a_reopen_whose_connect_fails_leaves_the_old_link_closed_and_the_next_command_reconnects(self) -> None:
-        lamp = FakeLamp()
-        pool = _pool({L1.address: lamp})
-        async with pool.session(L1.address, "L1"):
-            pass
-        lamp.fail_connect = TimeoutError("no link")
-        with self.assertRaises(TimeoutError):
-            await pool.reopen(L1.address, "L1")
+        with self.assertRaises(ConnectionError):
+            async with pool.session(L1.address, "L1") as session:
+                pool.link_lost(L1.address, ConnectionError("the link dropped"))
+                await session.send(power(True))
         self.assertEqual((lamp.connects, lamp.disconnects), (1, 1))
-        lamp.fail_connect = None
         async with pool.session(L1.address, "L1"):
             pass
-        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
+        self.assertEqual(lamp.connects, 2)
+        await pool.close()
+
+    async def test_a_report_while_the_lamp_has_no_session_spares_the_session_opened_after_it(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        pool.link_lost(L1.address, ConnectionError("the link dropped"))
+        async with pool.session(L1.address, "L1") as first:
+            pass
+        async with pool.session(L1.address, "L1") as second:
+            pass
+        self.assertIs(first, second)
+        self.assertEqual((lamp.connects, lamp.disconnects), (1, 0))
         await pool.close()
 
 

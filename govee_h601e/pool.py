@@ -6,8 +6,8 @@ exactly as it runs on a freshly connected one. Commands to one lamp run one at a
 run together.
 
 A session is replaced when its heartbeat found the link down, after a command that failed with a transport error
-or with no answer from the lamp, and when a caller reports the link gone through `reopen()`. The command that hits a
-dead link still fails; the next one reconnects. `release()` closes one lamp's session on purpose, and `close()` does
+or with no answer from the lamp, and after a caller reports the link gone through `link_lost()`. The command that hits
+a dead link still fails; the next one reconnects. `release()` closes one lamp's session on purpose, and `close()` does
 that for every lamp.
 """
 
@@ -43,7 +43,7 @@ class _Held:
 
 
 class LampPool:
-    """The lamps' sessions, one slot per lamp. Use it through open(), session(), reopen(), release() and close()."""
+    """The lamps' sessions, one slot per lamp. Use it through open(), session(), link_lost(), release() and close()."""
 
     def __init__(self, connector: Connector | None = None) -> None:
         self._connector = Connector() if connector is None else connector
@@ -90,13 +90,14 @@ class LampPool:
                 await self._drop(slot)
                 raise
 
-    async def reopen(self, target: Target, name: str | None = None) -> None:
-        """Replace the lamp's session with a fresh one, even if the old session's link is believed up. For a caller
-        that learned from outside (a transport callback) that the link is gone."""
-        slot = self._slot(target)
-        async with slot.lock:
-            await self._drop(slot)
-            await self._live(slot, target, name)
+    def link_lost(self, target: Target, error: Exception) -> None:
+        """Mark the lamp's session as cut off, for a caller that learned from outside (a transport's disconnect
+        callback) that its link is gone. The next open() or session() replaces it; a command running on it fails with
+        `error` at its next write. A lamp with no session is left alone, so a session that already replaced the dead
+        one is kept."""
+        slot = self._held.get(target_label(target))
+        if slot is not None and slot.open is not None:
+            slot.open.session.fail_link(error)
 
     async def release(self, target: Target) -> None:
         """Close and disconnect the lamp's session if it has one. A later command reconnects the lamp.

@@ -144,8 +144,11 @@ package travels with the integration. HACS and zip downloads keep the symlink as
 
     cp -rL custom_components/govee_h601e /config/custom_components/
 
+It has been tested with Home Assistant 2026.10.4 (Python 3.14) only. Older releases may lack APIs it uses (`probatio`,
+`bluetooth.async_register_advertisement_callback`).
+
 Home Assistant reaches the lamps through its Bluetooth stack. Four lamps hold four connections at once, so an ESPHome
-Bluetooth proxy must have at least four connection slots, and each lamp uses one of them.
+Bluetooth proxy must have at least four connection slots (ESPHome's default is three), and each lamp uses one of them.
 
 Lamps are found by advertisement: a device whose local name starts with `GVH601E` is offered for setup. One config
 entry is one lamp; the entry title is the advertised name.
@@ -153,7 +156,7 @@ entry is one lamp; the entry title is the advertised name.
 Each lamp has three entities:
 
 - `light`: on/off, brightness, RGB, color temperature 2200-6500 K, and an effect list of the library scenes.
-- `select` Zone: `center`, `ring` or `both`. Sends the zone frame.
+- `select` Zone: `center`, `ring` or `both`. Sends the zone frame, which also turns the lamp on.
 - `select` Speed: `slow`, `medium` or `fast`.
 
 Behavior the lamp does not report:
@@ -164,12 +167,14 @@ Behavior the lamp does not report:
   color temperature keeps `both` and `center` but turns `ring` into `center`, and a scene drives `both`. The Zone
   select follows that rule. One known gap: after `ring` and a temperature, the lamp's next color lights both zones
   while the select shows `center`.
-- Speed changes only a scene that is playing. If the lamp plays a scene that supports speed, changing the Speed select
-  replays that scene at the new speed. Otherwise nothing is sent and the select reverts. Starting an effect uses the
-  current Speed value when the scene supports speed.
+- The Speed select holds the speed an effect starts with when the scene supports speed. If the lamp is on and plays
+  such a scene, changing the select also replays that scene at the new speed; otherwise nothing is sent.
 
-The state is polled every 30 s while connected. After a Bluetooth disconnect the entities become unavailable, and the
-lamp reconnects with a backoff of 5 s to 60 s, or at once when a new advertisement arrives.
+The state is polled every 30 s while connected; a read the lamp leaves unanswered is asked once more before the lamp
+counts as lost. After a Bluetooth disconnect the entities become unavailable, and the lamp reconnects with a backoff
+of 5 s to 60 s. When no adapter or proxy hears the lamp, its next advertisement ends the wait at once; after a failed
+connect to a lamp that is still listed, the wait runs out. The first failed connect of an outage is logged as a
+warning, the retries after it at debug level. When Home Assistant stops, it disconnects the lamps.
 
 The HA tests use fake lamps and a pytest configuration at the repository root. They need their own environment, a
 CPython 3.14 venv that is git-ignored (`.venv-ha/`), with Home Assistant and the test plugin:

@@ -23,7 +23,7 @@ from .core.scenes import Scene
 from .core.values import KELVIN_MAX, KELVIN_MIN, Rgb
 from .entity import LampEntity
 from .lamp import Lamp
-from .logic import percent_from_ha, kelvin_from_ha, scene_speed
+from .logic import ha_brightness, percent_from_ha, kelvin_from_ha, scene_speed
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
@@ -88,8 +88,9 @@ class GoveeLight(LampEntity, LightEntity):
             lamp.set_light(replace(lamp.light, kelvin=value.value, effect=None))
 
         if (brightness := kwargs.get(ATTR_BRIGHTNESS)) is not None:
-            await lamp.send(brightness_program(percent_from_ha(brightness)), "brightness")
-            lamp.set_light(replace(lamp.light, brightness=brightness))
+            percent = percent_from_ha(brightness)
+            await lamp.send(brightness_program(percent), "brightness")
+            lamp.set_light(replace(lamp.light, brightness=ha_brightness(percent)))
 
     async def async_turn_off(self, **_kwargs: Any) -> None:
         await self._lamp.send(power_program(False))

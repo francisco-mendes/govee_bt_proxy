@@ -3,19 +3,46 @@ heartbeat and pacing. A Session never connects or disconnects; connector tests c
 
 import asyncio
 import logging
+import time
 import unittest
 
 import support  # noqa: F401
 from support import SESSION_KEY, FakeCharacteristic, FakeLamp, FakeService, fast_session, fast_timing
 from govee_h601e.errors import HandshakeError, NoReplyError
 from govee_h601e.frames import Command, brightness, heartbeat, power, power_state, read
-from govee_h601e.protocol import ProType, encrypt, frame
+from govee_h601e.protocol import ProType, decrypt, encrypt, frame
 from govee_h601e.session import Session
 from govee_h601e.values import Percent
 
 
 def _echo_of(pro: ProType, cmd: int, payload: bytes = b"") -> bytes:
     return frame(pro, cmd, payload)
+
+
+class _CountingLamp(FakeLamp):
+    def __init__(self) -> None:
+        super().__init__()
+        self.stop_notify_calls = 0
+
+    async def stop_notify(self, char_specifier: str) -> None:
+        self.stop_notify_calls += 1
+        await super().stop_notify(char_specifier)
+
+
+class _StuckHeartbeatLamp(FakeLamp):
+    """Holds each heartbeat write until released, then fails it, as a radio that drops mid-write does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.heartbeat_in_flight = asyncio.Event()
+        self.release_heartbeat = asyncio.Event()
+
+    async def write_gatt_char(self, char_specifier: str, data: bytes, response: bool = False) -> None:
+        if self._keyed and decrypt(data, SESSION_KEY) == heartbeat():
+            self.heartbeat_in_flight.set()
+            await self.release_heartbeat.wait()
+            raise OSError("write failed mid-flight")
+        await super().write_gatt_char(char_specifier, data, response)
 
 
 class Lifecycle(unittest.IsolatedAsyncioTestCase):
@@ -89,6 +116,15 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HandshakeError):
                 await session.open()
 
+    async def test_closing_after_a_link_failure_does_not_stop_notifications_on_the_dead_link(self) -> None:
+        lamp = _CountingLamp()
+        session = fast_session(lamp)
+        await session.open()
+        session.fail_link(ConnectionError("the link dropped"))
+        with self.assertNoLogs("govee_h601e.session", logging.WARNING):
+            await session.close()
+        self.assertEqual(lamp.stop_notify_calls, 0)
+
 
 class Correlation(unittest.IsolatedAsyncioTestCase):
     async def test_no_reply_names_the_command_and_the_bound(self) -> None:
@@ -161,6 +197,30 @@ class Correlation(unittest.IsolatedAsyncioTestCase):
             reply = await session.request(power(False))
             self.assertEqual(reply.key, (ProType.WRITE, Command.POWER))
 
+    async def test_fail_link_fails_a_request_waiting_for_its_reply_at_once(self) -> None:
+        lamp = FakeLamp(echo=False, answer_reads=False)
+        async with fast_session(lamp, timing=fast_timing(request_timeout=5.0)) as session:
+            pending = asyncio.create_task(session.request(power(True)))
+            await asyncio.sleep(0.01)
+            lost = ConnectionError("the link dropped")
+            session.fail_link(lost)
+            with self.assertRaises(ConnectionError) as raised:
+                await asyncio.wait_for(pending, 1)
+            self.assertIs(raised.exception, lost)
+
+    async def test_reply_that_lands_in_the_same_loop_pass_as_the_deadline_is_returned(self) -> None:
+        # Blocking the loop past the deadline right after the reply is scheduled makes the reply and the timeout
+        # fire in one pass, reply first. The request must return that reply, not a bare TimeoutError.
+        lamp = FakeLamp(echo=False, answer_reads=False)
+        async with fast_session(lamp, timing=fast_timing(request_timeout=0.05)) as session:
+            pending = asyncio.create_task(session.request(power(True)))
+            await asyncio.sleep(0.01)
+            lamp.notify_plain(_echo_of(ProType.WRITE, Command.POWER, b"\x01"), SESSION_KEY)
+            time.sleep(0.1)
+            reply = await pending
+            self.assertEqual(reply.key, (ProType.WRITE, Command.POWER))
+            self.assertEqual(reply.payload[0], 1)
+
 
 class Heartbeat(unittest.IsolatedAsyncioTestCase):
     async def test_heartbeat_waits_for_idle_time(self) -> None:
@@ -185,6 +245,32 @@ class Heartbeat(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.06)
         with self.assertRaises(OSError):
             await session.send(power(True))
+        await session.close()
+
+    async def test_a_link_reported_lost_stops_the_heartbeat_and_fails_the_next_write(self) -> None:
+        lamp = FakeLamp()
+        lost = ConnectionError("the link dropped")
+        async with fast_session(lamp, timing=fast_timing(heartbeat_interval=0.02)) as session:
+            session.fail_link(lost)
+            await asyncio.sleep(0.08)
+            with self.assertRaises(ConnectionError):
+                await session.send(power(True))
+        self.assertNotIn(heartbeat(), lamp.frames)
+
+    async def test_link_failure_recorded_during_an_in_flight_heartbeat_write_is_kept(self) -> None:
+        lamp = _StuckHeartbeatLamp()
+        session = fast_session(lamp, timing=fast_timing(heartbeat_interval=0.02))
+        await session.open()
+        await asyncio.wait_for(lamp.heartbeat_in_flight.wait(), 1)
+        lost = ConnectionError("the link dropped")
+        session.fail_link(lost)
+        with self.assertLogs("govee_h601e.session", logging.WARNING):
+            lamp.release_heartbeat.set()
+            await asyncio.sleep(0.01)  # the failed heartbeat write is handled
+        self.assertIs(session.link_failure, lost)
+        with self.assertRaises(ConnectionError) as raised:
+            await session.send(power(True))
+        self.assertIs(raised.exception, lost)
         await session.close()
 
 

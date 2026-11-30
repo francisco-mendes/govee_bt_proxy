@@ -1,16 +1,19 @@
 """Shared fixtures: custom integrations enabled, fake lamps behind the Bluetooth connect path, no real BLE."""
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+from bleak.exc import BleakError
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.govee_h601e.const import DOMAIN
 from tests.support import ADDRESSES, FakeLamp
+from tests_ha.helpers import until
 
 
 @pytest.fixture(autouse=True)
@@ -39,6 +42,8 @@ class Link:
         await self.lamp.start_notify(char_specifier, callback)
 
     async def stop_notify(self, char_specifier: str) -> None:
+        if not self.up:
+            raise BleakError("Not connected")
         await self.lamp.stop_notify(char_specifier)
 
     async def write_gatt_char(self, char_specifier: str, data: bytes, response: bool = False) -> None:
@@ -52,22 +57,26 @@ class FakeBle:
         self.lamps: dict[str, FakeLamp] = {address: FakeLamp() for address in ADDRESSES.values()}
         self.links: dict[str, list[Link]] = {address: [] for address in ADDRESSES.values()}
         self.visible: set[str] = set(ADDRESSES.values())
+        self.sources: dict[str, str] = {}  # the adapter each lamp is seen through; "hci0" when not set
         self.connects = 0
         self.lookups = 0
 
-    def device(self, address: str) -> str | None:
-        """What the stack offers for `address`: the address itself while the lamp is in range."""
+    def device(self, address: str) -> SimpleNamespace | None:
+        """What the stack offers for `address`: a BLEDevice-like object while the lamp is in range."""
         self.lookups += 1
-        return address if address in self.visible else None
+        if address not in self.visible:
+            return None
+        return SimpleNamespace(address=address, details={"source": self.sources.get(address, "hci0")})
 
     async def establish(
-        self, client_class: Any, device: str, name: str, disconnected_callback: Any = None, **_: Any
+        self, client_class: Any, device: SimpleNamespace, name: str, disconnected_callback: Any = None, **_: Any
     ) -> Link:
         self.connects += 1
-        lamp = self.lamps[device]
+        address = device.address
+        lamp = self.lamps[address]
         await lamp.connect()
         link = Link(lamp, disconnected_callback)
-        self.links[device].append(link)
+        self.links[address].append(link)
         return link
 
     def drop(self, address: str) -> None:
@@ -89,7 +98,7 @@ class FakeBle:
 def ble(hass: HomeAssistant) -> Iterator[FakeBle]:
     fake = FakeBle()
 
-    def ble_device(_hass: HomeAssistant, address: str, connectable: bool = True) -> str | None:
+    def ble_device(_hass: HomeAssistant, address: str, connectable: bool = True) -> SimpleNamespace | None:
         return fake.device(address)
 
     with (
@@ -111,6 +120,7 @@ async def set_up_lamp(hass: HomeAssistant, ble: FakeBle) -> AsyncIterator[SetUpL
         entry = MockConfigEntry(domain=DOMAIN, unique_id=address, data={CONF_ADDRESS: address}, title=f"GVH601E {label}")
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
+        await until(lambda: entry.runtime_data.available)  # fails after a bounded wait if the lamp cannot connect
         await hass.async_block_till_done(wait_background_tasks=True)
         return entry
 

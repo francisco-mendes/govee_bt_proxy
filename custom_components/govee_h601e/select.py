@@ -1,12 +1,15 @@
 """Two selects per lamp: the zone the lamp lights, and the speed scenes play at.
 
 The zone cannot be read back from the lamp, so the zone select shows the last value set (restored after a restart).
-The speed select changes the speed of the scene the lamp is playing; when it is not playing a scene with speed, it
-sends nothing and reverts to its previous value.
+Every zone option lights the lamp, so setting one also turns the light on.
+The speed select holds the speed the next effect starts with. When the lamp is on and plays a scene with speed, a new
+speed also replays that scene at it; otherwise nothing is sent.
 
 Both selects restore their option from extra data rather than from the state: while the lamp is unreachable the state
 is "unavailable", and the option must survive that.
 """
+
+from dataclasses import replace
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
@@ -63,9 +66,11 @@ class ZoneSelect(LampEntity, SelectEntity, RestoreEntity):
             self._lamp.set_zone(ZONE_OPTIONS[option])
 
     async def async_select_option(self, option: str) -> None:
+        """Set the zone. The zone program powers the lamp on, so the light shows on as well."""
         zone = ZONE_OPTIONS[option]
         await self._lamp.send(zone_program(zone))
         self._lamp.set_zone(zone)
+        self._lamp.set_light(replace(self._lamp.light, on=True))
 
 
 class SpeedSelect(LampEntity, SelectEntity, RestoreEntity):
@@ -91,12 +96,10 @@ class SpeedSelect(LampEntity, SelectEntity, RestoreEntity):
             self._lamp.set_speed(SPEED_OPTIONS[option])
 
     async def async_select_option(self, option: str) -> None:
-        """Replay the playing scene at the new speed. Not playing a speed-capable scene: send nothing and revert."""
+        """Keep the new speed, and replay the playing scene at it when the lamp is on and the scene has speed."""
         level = SPEED_OPTIONS[option]
         state = await self._lamp.refresh()
-        scene = speed_replay_scene(state.mode, self._lamp.hub.scenes)
-        if scene is None:
-            self.async_write_ha_state()
-            return
-        await self._lamp.send(scene_program(scene, level), "scene")
+        scene = speed_replay_scene(state, self._lamp.hub.scenes)
+        if scene is not None:
+            await self._lamp.send(scene_program(scene, level), "scene")
         self._lamp.set_speed(level)

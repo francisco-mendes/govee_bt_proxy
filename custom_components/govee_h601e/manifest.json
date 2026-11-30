@@ -11,6 +11,6 @@
   "dependencies": ["bluetooth_adapters"],
   "integration_type": "device",
   "iot_class": "local_polling",
-  "requirements": ["pycryptodome"],
+  "requirements": ["pycryptodome>=4.2.0"],
   "version": "0.1.0"
 }
