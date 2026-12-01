@@ -7,9 +7,12 @@
       "connectable": true
     }
   ],
+  "codeowners": ["@francisco-mendes"],
   "config_flow": true,
   "dependencies": ["bluetooth_adapters"],
+  "documentation": "https://github.com/francisco-mendes/govee_bt_proxy",
   "integration_type": "device",
+  "issue_tracker": "https://github.com/francisco-mendes/govee_bt_proxy/issues",
   "iot_class": "local_polling",
   "requirements": ["pycryptodome>=4.2.0"],
   "version": "0.1.0"

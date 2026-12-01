@@ -138,11 +138,15 @@ Its lamps play concurrently, and one lamp's failure does not stop the others.
 
 ## Home Assistant
 
-`custom_components/govee_h601e/` is a native Home Assistant integration that reuses this package. Its `core` entry is
-a relative symlink to `govee_h601e/`. The only supported install is a manual copy with dereferenced links, so the
-package travels with the integration. HACS and zip downloads keep the symlink as a dangling link and do not work:
+`custom_components/govee_h601e/` is a native Home Assistant integration. The package lives inside it, as
+`custom_components/govee_h601e/core/`; the top-level `govee_h601e` is a relative symlink to that folder, so the CLI,
+the server and the tests import it unchanged. The integration folder holds only real files, so HACS and plain copies
+install it whole.
 
-    cp -rL custom_components/govee_h601e /config/custom_components/
+With HACS: add `https://github.com/francisco-mendes/govee_bt_proxy` as a custom repository of type Integration,
+download Govee H601E, and restart Home Assistant. By hand:
+
+    cp -r custom_components/govee_h601e /config/custom_components/
 
 It has been tested with Home Assistant 2026.10.4 (Python 3.14) only. Older releases may lack APIs it uses (`probatio`,
 `bluetooth.async_register_advertisement_callback`).
