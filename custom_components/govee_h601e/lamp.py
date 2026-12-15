@@ -20,12 +20,19 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_time_interval
 
-from .const import POLL_INTERVAL, RECONNECT_DELAYS
+from .const import (
+    HANDSHAKE_TIMEOUT,
+    LATE_REPLY_WINDOW,
+    MAX_UNANSWERED,
+    POLL_INTERVAL,
+    RECONNECT_DELAYS,
+    REQUEST_TIMEOUT,
+)
 from .core import LampPool, read_state
 from .core.connector import Connector
 from .core.errors import H601EError, HandshakeError, NoReplyError
 from .core.programs import LampState, Program
-from .core.session import TRANSPORT_ERRORS, Client, Session
+from .core.session import TRANSPORT_ERRORS, Client, Session, SessionTiming
 from .core.values import SpeedLevel, ZoneState
 from .logic import (
     INITIAL_LIGHT,
@@ -38,8 +45,9 @@ from .logic import (
 
 _LOGGER = logging.getLogger(__name__)
 
-# Errors that mean the link to the lamp is gone or never answered: the lamp is marked unavailable and reconnected.
-_LINK_LOST = (NoReplyError, HandshakeError, *TRANSPORT_ERRORS)
+# Errors that mean the link to the lamp is gone or never came up: the lamp is marked unavailable and reconnected. An
+# unanswered request is not among them: over a proxy the reply may only be held up on the way (see `call`).
+_LINK_LOST = (HandshakeError, *TRANSPORT_ERRORS)
 
 
 class NotInRange(ConnectionError):
@@ -67,7 +75,17 @@ class Hub:
         # serialize_connects is off: the Connector's single lock would let a lamp that is switched off hold up the
         # reconnect of every other lamp. Connects to one adapter or proxy are not serialized here: bleak-retry-connector
         # retries each one, and Home Assistant's Bluetooth manager allocates the proxy's connection slots.
-        self.pool = LampPool(Connector(connect=self._connect, serialize_connects=False))
+        # The pool drops a session only on transport errors: an unanswered request leaves the link to the Lamp, which
+        # learns of real drops from the Bluetooth stack's disconnect callback.
+        timing = SessionTiming(
+            handshake_timeout=HANDSHAKE_TIMEOUT,
+            request_timeout=REQUEST_TIMEOUT,
+            late_reply_window=LATE_REPLY_WINDOW,
+        )
+        self.pool = LampPool(
+            Connector(connect=self._connect, timing=timing, serialize_connects=False),
+            link_errors=TRANSPORT_ERRORS,
+        )
 
     async def _connect(self, target: Any) -> Client:
         """The Connector's connect function: the lamp registered under this address establishes its link. A command
@@ -94,6 +112,7 @@ class Lamp:
         self._reconnect: asyncio.Task[None] | None = None
         self._failures = 0  # failed attempts of the current outage; the backoff steps through RECONNECT_DELAYS
         self._warned = False  # the outage's one warning is out; its later failures are debug
+        self._unanswered = 0  # commands in a row the lamp left unanswered on the current link
         self._wake = asyncio.Event()  # set by an advertisement, so a backoff sleep ends early
         self._listeners: list[Callable[[], None]] = []
         self._unsubscribe: list[Callable[[], None]] = []
@@ -174,6 +193,7 @@ class Lamp:
         )
 
         self._client = client
+        self._unanswered = 0
         return client
 
     def _ble_device(self) -> BLEDevice | None:
@@ -250,10 +270,14 @@ class Lamp:
 
     async def _first_read(self) -> None:
         """Read the state of a fresh link before the lamp counts as available. A read the link cannot answer fails the
-        attempt; any other error from the read (for example a frame the reader does not know) leaves the link usable."""
+        attempt and gives the link up, so the next attempt connects again; any other error from the read (for example a
+        frame the reader does not know) leaves the link usable."""
         try:
             await self.refresh()
         except HomeAssistantError as exc:
+            if isinstance(exc.__cause__, NoReplyError):
+                await self.hub.pool.release(self.address)
+                raise
             if isinstance(exc.__cause__, _LINK_LOST):
                 raise
             _LOGGER.debug("%s first read failed: %s", self.address, exc)
@@ -261,15 +285,33 @@ class Lamp:
     # Commands and state
 
     async def call[T](self, action: Callable[[Session], Awaitable[T]]) -> T:
-        """Run `action` on the lamp's session. Link failures mark the lamp unavailable and reconnect it."""
+        """Run `action` on the lamp's session. Link failures mark the lamp unavailable and reconnect it; an unanswered
+        request fails the command and keeps the link (see `_unanswered_request`)."""
         try:
             async with self.hub.pool.session(self.address, self.name) as session:
-                return await action(session)
+                result = await action(session)
         except _LINK_LOST as exc:
             self._link_lost()
             raise HomeAssistantError(f"{self.name}: {exc}") from exc
+        except NoReplyError as exc:
+            await self._unanswered_request(exc)
+            raise HomeAssistantError(f"{self.name}: {exc}") from exc
         except H601EError as exc:
             raise HomeAssistantError(str(exc)) from exc
+        self._unanswered = 0
+        return result
+
+    async def _unanswered_request(self, exc: NoReplyError) -> None:
+        """A request went unanswered on a link the Bluetooth stack still reports up. Over a WiFi proxy the reply can be
+        held up on the way, so the link and the lamp's availability are kept. Only MAX_UNANSWERED commands in a row
+        replace the link, for a link that is dead without the stack having noticed."""
+        self._unanswered += 1
+        if self._unanswered < MAX_UNANSWERED:
+            _LOGGER.debug("%s: %s; keeping the link (%d unanswered in a row)", self.address, exc, self._unanswered)
+            return
+        _LOGGER.debug("%s: %s; %d unanswered in a row, replacing the link", self.address, exc, self._unanswered)
+        await self.hub.pool.release(self.address)
+        self._link_lost()
 
     def _link_lost(self) -> None:
         self._set_available(False)

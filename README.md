@@ -174,11 +174,13 @@ Behavior the lamp does not report:
 - The Speed select holds the speed an effect starts with when the scene supports speed. If the lamp is on and plays
   such a scene, changing the select also replays that scene at the new speed; otherwise nothing is sent.
 
-The state is polled every 30 s while connected; a read the lamp leaves unanswered is asked once more before the lamp
-counts as lost. After a Bluetooth disconnect the entities become unavailable, and the lamp reconnects with a backoff
-of 5 s to 60 s. When no adapter or proxy hears the lamp, its next advertisement ends the wait at once; after a failed
-connect to a lamp that is still listed, the wait runs out. The first failed connect of an outage is logged as a
-warning, the retries after it at debug level. When Home Assistant stops, it disconnects the lamps.
+The state is polled every 30 s while connected. A request waits up to 8 s for the lamp's reply and a handshake step up
+to 15 s, because a reply through a WiFi proxy can be held up for several seconds; a read the lamp leaves unanswered is
+asked once more. A command the lamp leaves unanswered fails but keeps the link and the entities available; only three
+unanswered commands in a row replace the link. After a Bluetooth disconnect the entities become unavailable, and the
+lamp reconnects with a backoff of 5 s to 60 s. When no adapter or proxy hears the lamp, its next advertisement ends the
+wait at once; after a failed connect to a lamp that is still listed, the wait runs out. The first failed connect of an
+outage is logged as a warning, the retries after it at debug level. When Home Assistant stops, it disconnects the lamps.
 
 The HA tests use fake lamps and a pytest configuration at the repository root. They need their own environment, a
 CPython 3.14 venv that is git-ignored (`.venv-ha/`), with Home Assistant and the test plugin:

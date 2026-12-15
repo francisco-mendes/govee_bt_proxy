@@ -5,10 +5,10 @@ lamp's session open and reuses it. The pool satisfies the runner's SessionOpener
 exactly as it runs on a freshly connected one. Commands to one lamp run one at a time; commands to different lamps
 run together.
 
-A session is replaced when its heartbeat found the link down, after a command that failed with a transport error
-or with no answer from the lamp, and after a caller reports the link gone through `link_lost()`. The command that hits
-a dead link still fails; the next one reconnects. `release()` closes one lamp's session on purpose, and `close()` does
-that for every lamp.
+A session is replaced when its heartbeat found the link down, after a command that failed with one of the pool's link
+errors (by default a transport error or no answer from the lamp), and after a caller reports the link gone through
+`link_lost()`. The command that hits a dead link still fails; the next one reconnects. `release()` closes one lamp's
+session on purpose, and `close()` does that for every lamp.
 """
 
 import asyncio
@@ -45,8 +45,14 @@ class _Held:
 class LampPool:
     """The lamps' sessions, one slot per lamp. Use it through open(), session(), link_lost(), release() and close()."""
 
-    def __init__(self, connector: Connector | None = None) -> None:
+    def __init__(
+        self, connector: Connector | None = None, *, link_errors: tuple[type[Exception], ...] = LINK_ERRORS
+    ) -> None:
+        """`link_errors` are the errors that drop a command's session. A caller that learns of lost links from the
+        transport (a disconnect callback) can leave NoReplyError out, so that a reply held up on its way does not cost
+        the link."""
         self._connector = Connector() if connector is None else connector
+        self._link_errors = link_errors
         self._held: dict[str, _Held] = {}
 
     def _slot(self, target: Target) -> _Held:
@@ -90,7 +96,7 @@ class LampPool:
             session = await self._live(slot, target, name)
             try:
                 yield session
-            except LINK_ERRORS:
+            except self._link_errors:
                 await self._drop(slot)
                 raise
 
