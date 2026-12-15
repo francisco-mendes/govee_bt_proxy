@@ -43,7 +43,7 @@ from .programs import (
     zone_program,
 )
 from .scenes import bundled_library, find
-from .values import DEFAULT_SPEED_BYTE, Kelvin, Percent, Segments, SpeedByte, ZoneState
+from .values import DEFAULT_SPEED_BYTE, KELVIN_MAX, KELVIN_MIN, Kelvin, Percent, Segments, SpeedByte, ZoneState
 
 
 @dataclass(frozen=True)
@@ -130,7 +130,7 @@ def build_parser(table: LampTable) -> argparse.ArgumentParser:
     leaf.add_argument("percent", type=whole_number(Percent), metavar="PCT", help="0..100")
 
     leaf = add_command(commands, "temp", "set white color temperature", lambda a: temperature_program(a.kelvin))
-    leaf.add_argument("kelvin", type=whole_number(Kelvin), metavar="K", help="2200..6500")
+    leaf.add_argument("kelvin", type=whole_number(Kelvin), metavar="K", help=f"{KELVIN_MIN}..{KELVIN_MAX}")
 
     _color_command(commands, "color", "set a color on the whole lamp", Segments.ALL)
     _color_command(commands, "ring", "set a color on the ring zone", Segments.RING)

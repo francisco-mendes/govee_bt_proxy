@@ -62,7 +62,7 @@ A missing answer to either step raises `HandshakeError` after the handshake time
 | `0x01` | `01` / `00` | power on / off |
 | `0x04` | percent | brightness, 0..100 |
 | `0x05` | `15 01 R G B 00 00 00 00 00 m0 m1 m2` | color on the segments in mask `m0 m1 m2` (little-endian) |
-| `0x05` | `15 01 FF FF FF Kh Kl R G B m0 m1 m2` | white at `K` (2200..6500, rounded to 100) with an approximate color, on the segments in mask `m0 m1 m2` |
+| `0x05` | `15 01 FF FF FF Kh Kl R G B m0 m1 m2` | white at `K` (2700..6500, rounded to 100) with an approximate color, on the segments in mask `m0 m1 m2` |
 | `0x05` | `04 code_lo code_hi 00 00` | select scene `code` |
 | `0x36` | `a b c` | zone flags, see "Zones" |
 | `0x50` | DIY payload | built-in ring effects: solid, breathe, strobe, chase, gradient |

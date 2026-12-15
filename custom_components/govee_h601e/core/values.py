@@ -50,7 +50,7 @@ class Percent:
         in_range("percent", self.value, 0, 100)
 
 
-KELVIN_MIN = 2200
+KELVIN_MIN = 2700  # below this the lamp reports 2700 K, so a lower request would never be confirmed
 KELVIN_MAX = 6500
 
 
