@@ -1,8 +1,8 @@
 """Connection ownership: connect a lamp, run a Session on it, then disconnect. The only module that connects.
 
 The Connector owns connect, disconnect and the connect lock. Connects are serialized because BlueZ accepts one LE
-connect at a time; a caller that serializes connects itself, per adapter (the Home Assistant integration), turns that
-off. A caller that connects with its own helper (for example bleak-retry-connector) passes a `connect` function that
+connect at a time; a caller that does not need that (the Home Assistant integration, whose Bluetooth manager
+allocates connections) turns it off. A caller that connects with its own helper (for example bleak-retry-connector) passes a `connect` function that
 returns the connected client; the Connector then owns disconnecting it, and `connect_timeout` is not allowed, because
 the caller owns the connect.
 """

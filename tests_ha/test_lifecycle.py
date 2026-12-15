@@ -26,7 +26,6 @@ from tests_ha.helpers import entity_id, until
 
 ADDRESS = ADDRESSES["L1"]
 OTHER = ADDRESSES["L2"]
-THIRD = ADDRESSES["L3"]
 
 
 def advertisement(connectable: bool = True) -> MagicMock:
@@ -388,47 +387,6 @@ async def test_unconnectable_advertisement_does_not_end_the_backoff(
 
         assert ble.lookups == lookups  # no retry: the backoff held
         assert await hass.config_entries.async_unload(entry.entry_id)
-    await hass.async_block_till_done()
-
-
-async def test_connects_through_one_source_run_one_at_a_time(hass: HomeAssistant, ble: FakeBle) -> None:
-    """Lamps on one adapter or proxy connect one at a time; a lamp on another connects alongside them."""
-    ble.sources.update({ADDRESS: "hci0", OTHER: "hci0", THIRD: "hci1"})
-    gate = asyncio.Event()
-    in_flight: list[tuple[str, str]] = []  # (address, source) of each connect in progress
-    overlaps: list[str] = []  # sources where a connect started while another on that source was in progress
-
-    async def gated_establish(client_class: Any, device: Any, name: str, **kwargs: Any) -> object:
-        pending = (device.address, device.details["source"])
-        if any(source == pending[1] for _, source in in_flight):
-            overlaps.append(pending[1])
-        in_flight.append(pending)
-        try:
-            await gate.wait()
-            return await ble.establish(client_class, device, name, **kwargs)
-        finally:
-            in_flight.remove(pending)
-
-    entries = [
-        MockConfigEntry(domain=DOMAIN, unique_id=address, data={CONF_ADDRESS: address}, title=address)
-        for address in (ADDRESS, OTHER, THIRD)
-    ]
-    for entry in entries:
-        entry.add_to_hass(hass)
-
-    with patch("custom_components.govee_h601e.lamp.establish_connection", side_effect=gated_establish):
-        await asyncio.gather(*(hass.config_entries.async_setup(entry.entry_id) for entry in entries))
-        await until(lambda: len(in_flight) == 2)
-        await asyncio.sleep(0.05)  # a lamp on the busy adapter would be waiting here, not connecting
-        assert sorted(address for address, _ in in_flight) == sorted([ADDRESS, THIRD])
-
-        gate.set()
-        await until(lambda: all(ble.lamps[address].connected for address in (ADDRESS, OTHER, THIRD)))
-        await hass.async_block_till_done(wait_background_tasks=True)
-        assert overlaps == []
-
-        for entry in entries:
-            assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 
 
