@@ -6,9 +6,10 @@ import unittest
 import support  # noqa: F401
 from support import L1, L2, FakeLamp, connector_for, fast_timing
 from govee_h601e.connector import Connector
-from govee_h601e.errors import NotConfirmedError
+from govee_h601e.errors import NoReplyError, NotConfirmedError
 from govee_h601e.frames import power
 from govee_h601e.pool import LampPool
+from govee_h601e.session import TRANSPORT_ERRORS
 
 
 def _pool(lamps: dict[str, FakeLamp], **timing: float) -> LampPool:
@@ -85,6 +86,28 @@ class Replacement(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NotConfirmedError):
             async with pool.session(L1.address, "L1"):
                 raise NotConfirmedError("brightness 5%: the lamp reports 77%")
+        async with pool.session(L1.address, "L1"):
+            pass
+        self.assertEqual((lamp.connects, lamp.disconnects), (1, 0))
+        await pool.close()
+
+    async def test_an_unanswered_command_replaces_the_session_by_default(self) -> None:
+        lamp = FakeLamp()
+        pool = _pool({L1.address: lamp})
+        with self.assertRaises(NoReplyError):
+            async with pool.session(L1.address, "L1"):
+                raise NoReplyError("no reply to READ 0x01 within 1 s")
+        async with pool.session(L1.address, "L1"):
+            pass
+        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
+        await pool.close()
+
+    async def test_a_pool_limited_to_transport_errors_keeps_the_session_after_an_unanswered_command(self) -> None:
+        lamp = FakeLamp()
+        pool = LampPool(connector_for({L1.address: lamp}, fast_timing()), link_errors=TRANSPORT_ERRORS)
+        with self.assertRaises(NoReplyError):
+            async with pool.session(L1.address, "L1"):
+                raise NoReplyError("no reply to READ 0x01 within 1 s")
         async with pool.session(L1.address, "L1"):
             pass
         self.assertEqual((lamp.connects, lamp.disconnects), (1, 0))

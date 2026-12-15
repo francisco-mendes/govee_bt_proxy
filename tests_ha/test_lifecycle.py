@@ -16,7 +16,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
-from custom_components.govee_h601e.const import DOMAIN, POLL_INTERVAL
+from custom_components.govee_h601e.const import DOMAIN, MAX_UNANSWERED, POLL_INTERVAL
 from custom_components.govee_h601e.core import read_state
 from custom_components.govee_h601e.core.errors import HandshakeError, NoReplyError
 from custom_components.govee_h601e.core.session import Session
@@ -292,6 +292,53 @@ async def test_one_unanswered_read_in_a_poll_keeps_the_link(
     assert failures == []
     assert ble.connects == 1
     assert hass.states.get(light).state == "on"
+
+
+async def test_unanswered_polls_keep_the_link_until_several_in_a_row(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
+    """Over a proxy a reply can be held up on its way, so a poll the lamp leaves unanswered keeps the link and the lamp
+    available. An answered poll starts the count again; only MAX_UNANSWERED unanswered polls in a row replace the
+    link, and the lamp then reconnects."""
+    entry = await set_up_lamp("L1")
+    lamp = entry.runtime_data
+    seen: list[bool] = []
+    lamp.add_listener(lambda: seen.append(lamp.available))
+    start = dt_util.utcnow()
+    polls = 0
+    unanswered_reads = 0
+
+    async def silent_read_state(session: object) -> object:
+        nonlocal unanswered_reads
+        if unanswered_reads:
+            unanswered_reads -= 1
+            raise NoReplyError("no answer")
+        return await read_state(session)  # type: ignore[arg-type]
+
+    async def poll(answered: bool) -> None:
+        nonlocal polls, unanswered_reads
+        polls += 1
+        unanswered_reads = 0 if answered else 2  # a poll asks a second time before it gives up
+        async_fire_time_changed(hass, start + POLL_INTERVAL * polls)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    with (
+        patch("custom_components.govee_h601e.lamp.RECONNECT_DELAYS", (0.01,)),
+        patch("custom_components.govee_h601e.lamp.read_state", new=silent_read_state),
+    ):
+        for _ in range(MAX_UNANSWERED - 1):
+            await poll(answered=False)
+        await poll(answered=True)
+        for _ in range(MAX_UNANSWERED - 1):
+            await poll(answered=False)
+        assert (ble.connects, False in seen) == (1, False)
+
+        await poll(answered=False)  # the reconnect after it reads with an answer
+
+    assert ble.connects == 2
+    assert False in seen
+    assert lamp.available
+
 
 
 async def test_a_link_known_down_without_a_disconnect_event_is_replaced_once(
