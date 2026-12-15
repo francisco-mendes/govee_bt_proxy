@@ -80,12 +80,12 @@ class LightView:
 
     on: bool
     brightness: int  # Home Assistant scale, 0..255
-    rgb: Rgb  # the last color sent: the lamp does not report its color
+    rgb: Rgb | None  # the last color sent: the lamp does not report its color; None until a color is sent
     kelvin: int | None
     effect: str | None
 
 
-INITIAL_LIGHT = LightView(on=False, brightness=HA_BRIGHTNESS_MAX, rgb=Rgb(255, 255, 255), kelvin=None, effect=None)
+INITIAL_LIGHT = LightView(on=False, brightness=HA_BRIGHTNESS_MAX, rgb=None, kelvin=None, effect=None)
 
 
 def light_view_from(state: LampState, previous: LightView, index: SceneIndex) -> LightView:

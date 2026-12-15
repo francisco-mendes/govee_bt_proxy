@@ -28,6 +28,10 @@ async def _open(path: Path) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]
         reader, writer = await asyncio.open_unix_connection(str(path))
     except PermissionError as exc:
         raise WireError(f"permission denied on the lamp server socket {path}") from exc
+    except (FileNotFoundError, ConnectionRefusedError):
+        raise
+    except OSError as exc:
+        raise WireError(f"cannot reach the lamp server socket {path}: {exc.strerror or exc}") from exc
     if _peer_uid(writer) != os.getuid():
         writer.close()
         raise WireError(f"the lamp server on {path} runs as another user; refusing to send it commands")
@@ -61,6 +65,8 @@ async def send(arguments: Sequence[str], path: Path) -> tuple[ServerReply, ...] 
         replies = tuple([decode_reply(line) async for line in reader])
     except ConnectionError as exc:
         raise WireError(f"the server closed the connection: {exc}") from exc
+    except ValueError as exc:  # the stream refuses a line longer than its limit
+        raise WireError(f"the server's reply is too long: {exc}") from exc
     finally:
         writer.close()
         with contextlib.suppress(ConnectionError):

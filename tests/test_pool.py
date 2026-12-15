@@ -5,6 +5,7 @@ import unittest
 
 import support  # noqa: F401
 from support import L1, L2, FakeLamp, connector_for, fast_timing
+from govee_h601e.connector import Connector
 from govee_h601e.errors import NotConfirmedError
 from govee_h601e.frames import power
 from govee_h601e.pool import LampPool
@@ -201,6 +202,31 @@ class Release(unittest.IsolatedAsyncioTestCase):
         await pool.close()
         self.assertEqual((lamp.disconnects, lamp.connected), (2, False))
 
+
+class CloseWaits(unittest.IsolatedAsyncioTestCase):
+    async def test_close_waits_for_a_connect_in_progress_and_then_disconnects_that_lamp(self) -> None:
+        lamp = FakeLamp()
+        gate = asyncio.Event()
+
+        async def connect(_target: object) -> FakeLamp:
+            await gate.wait()
+            await lamp.connect()
+            return lamp
+
+        pool = LampPool(Connector(connect=connect, timing=fast_timing()))
+
+        async def command() -> None:
+            async with pool.session(L1.address, "L1"):
+                pass
+
+        command_task = asyncio.create_task(command())
+        await asyncio.sleep(0.01)
+        closing = asyncio.create_task(pool.close())
+        await asyncio.sleep(0.01)
+        gate.set()
+        await asyncio.wait_for(closing, 1)
+        await command_task
+        self.assertEqual((lamp.connects, lamp.disconnects), (1, 1))
 
 
 if __name__ == "__main__":

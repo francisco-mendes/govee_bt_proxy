@@ -57,6 +57,11 @@ class Parsing(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "must be a table"):
             parse_lamp_table("lights = 5\n")
 
+    def test_names_the_command_line_cannot_select_are_refused(self) -> None:
+        for name in ('" L1"', '"L,2"', '"all"', '"SCENES"', '"AA:00:00:00:00:01"'):
+            with self.subTest(name=name), self.assertRaisesRegex(ConfigError, "^lamp name "):
+                parse_lamp_table(f'[lights]\n{name} = "AA:00:00:00:00:02"\n')
+
 
 class Location(unittest.TestCase):
     def test_xdg_config_home_is_used_when_absolute(self) -> None:

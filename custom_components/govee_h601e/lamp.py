@@ -24,7 +24,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from .const import POLL_INTERVAL, RECONNECT_DELAYS
 from .core import LampPool, read_state
 from .core.connector import Connector
-from .core.errors import H601EError, NoReplyError
+from .core.errors import H601EError, HandshakeError, NoReplyError
 from .core.programs import LampState, Program
 from .core.session import TRANSPORT_ERRORS, Client, Session
 from .core.values import SpeedLevel, ZoneState
@@ -40,7 +40,7 @@ from .logic import (
 _LOGGER = logging.getLogger(__name__)
 
 # Errors that mean the link to the lamp is gone or never answered: the lamp is marked unavailable and reconnected.
-_LINK_LOST = (NoReplyError, *TRANSPORT_ERRORS)
+_LINK_LOST = (NoReplyError, HandshakeError, *TRANSPORT_ERRORS)
 
 
 class NotInRange(ConnectionError):
@@ -77,8 +77,12 @@ class Hub:
         return self.connect_locks[device.details["source"]]
 
     async def _connect(self, target: Any) -> Client:
-        """The Connector's connect function: the lamp registered under this address establishes its link."""
-        return await self.lamps[target].establish()
+        """The Connector's connect function: the lamp registered under this address establishes its link. A command
+        queued on the lamp's pool slot after the lamp closed finds no lamp, and fails as a lost link."""
+        lamp = self.lamps.get(target)
+        if lamp is None:
+            raise ConnectionError(f"{target} is no longer registered")
+        return await lamp.establish()
 
 
 class Lamp:
@@ -95,6 +99,8 @@ class Lamp:
         self._client: Client | None = None
         self._closing = False
         self._reconnect: asyncio.Task[None] | None = None
+        self._failures = 0  # failed attempts of the current outage; the backoff steps through RECONNECT_DELAYS
+        self._warned = False  # the outage's one warning is out; its later failures are debug
         self._wake = asyncio.Event()  # set by an advertisement, so a backoff sleep ends early
         self._listeners: list[Callable[[], None]] = []
         self._unsubscribe: list[Callable[[], None]] = []
@@ -162,6 +168,7 @@ class Lamp:
     async def establish(self) -> Client:
         """Connect to the lamp: a fresh BLE device lookup, then the bleak-retry-connector link. Each retry inside the
         connect looks the device up again, so it goes through the adapter or proxy that hears the lamp by then."""
+        self._client = None  # no current link until this connect has one: a late callback of an older link is ignored
         device = self._ble_device()
         if device is None:
             raise NotInRange(f"{self.address} is not in range")
@@ -187,6 +194,7 @@ class Lamp:
         if self._closing or client is not self._client:
             return
         _LOGGER.debug("%s disconnected", self.address)
+        self._client = None
         self.hub.pool.link_lost(self.address, ConnectionError(f"{self.name}: the link dropped"))
         self._set_available(False)
         self.schedule_reconnect()
@@ -209,17 +217,27 @@ class Lamp:
         )
 
     async def _reconnect_loop(self) -> None:
-        failures = 0
+        """Connect the lamp and read its state, retrying with a backoff until a read is answered. One outage is one run
+        of attempts: the lamp is available only once a read has been answered, and the failure count and the warning
+        belong to the whole outage, so a failed read after a connect does not start a new one."""
         while not self._closing:
             self._wake.clear()
+            step = "connect"
             try:
                 await self.hub.pool.open(self.address, self.name)
+                step = "read"
+                await self._first_read()
+                if self._client is None:  # the link dropped during the read; its callback found this loop running
+                    raise ConnectionError(f"{self.name}: the link dropped")
             except Exception as exc:  # noqa: BLE001 - a retry loop must outlive any connect failure
-                delay = RECONNECT_DELAYS[min(failures, len(RECONNECT_DELAYS) - 1)]
-                # One warning per outage; the retries after it are debug, the connect that ends it is info.
-                log = _LOGGER.debug if failures else _LOGGER.warning
-                log("%s: connect failed (%r); retrying in %s s", self.address, exc, delay)
-                failures += 1
+                delay = RECONNECT_DELAYS[min(self._failures, len(RECONNECT_DELAYS) - 1)]
+                # One warning per outage, at its first failed connect; every other failure is debug.
+                if step == "connect" and not self._warned:
+                    self._warned = True
+                    _LOGGER.warning("%s: connect failed (%r); retrying in %s s", self.address, exc, delay)
+                else:
+                    _LOGGER.debug("%s: %s failed (%r); retrying in %s s", self.address, step, exc, delay)
+                self._failures += 1
                 if isinstance(exc, NotInRange):
                     # Nothing heard the lamp, so an advertisement from it may mean it is back: it ends the wait early.
                     self._wake.clear()
@@ -230,13 +248,23 @@ class Lamp:
                     # advertisements arrive continually and say nothing new, so the full delay runs.
                     await asyncio.sleep(delay)
                 continue
-            if failures:
-                _LOGGER.info("%s: connected after %d failed attempts", self.address, failures)
-            # This task ends with the poll, so a failed poll must be able to start a new reconnect loop.
-            self._reconnect = None
+            if self._failures:
+                _LOGGER.info("%s: connected after %d failed attempts", self.address, self._failures)
+            self._failures = 0
+            self._warned = False
+            # No await from here to the return: a drop cannot slip in between the check above and the lamp being available.
             self._set_available(True)
-            await self._poll()
             return
+
+    async def _first_read(self) -> None:
+        """Read the state of a fresh link before the lamp counts as available. A read the link cannot answer fails the
+        attempt; any other error from the read (for example a frame the reader does not know) leaves the link usable."""
+        try:
+            await self.refresh()
+        except HomeAssistantError as exc:
+            if isinstance(exc.__cause__, _LINK_LOST):
+                raise
+            _LOGGER.debug("%s first read failed: %s", self.address, exc)
 
     # Commands and state
 

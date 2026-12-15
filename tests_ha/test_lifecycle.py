@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from bleak.exc import BleakError
@@ -18,7 +18,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 
 from custom_components.govee_h601e.const import DOMAIN, POLL_INTERVAL
 from custom_components.govee_h601e.core import read_state
-from custom_components.govee_h601e.core.errors import NoReplyError
+from custom_components.govee_h601e.core.errors import HandshakeError, NoReplyError
+from custom_components.govee_h601e.core.session import Session
 from tests.support import ADDRESSES
 from tests_ha.conftest import FakeBle, SetUpLamp
 from tests_ha.helpers import entity_id, until
@@ -80,7 +81,7 @@ async def test_late_disconnect_of_an_older_link_causes_no_connect(
 async def test_failed_first_poll_still_ends_available(
     hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
 ) -> None:
-    """A reconnect whose first poll fails must start another connect, or the lamp stays unavailable."""
+    """A read the link fails right after connecting is retried, and the lamp ends available once a read is answered."""
     failures = [NoReplyError("no answer"), NoReplyError("no answer again")]
 
     async def flaky_read_state(session: object) -> object:
@@ -88,7 +89,10 @@ async def test_failed_first_poll_still_ends_available(
             raise failures.pop()
         return await read_state(session)  # type: ignore[arg-type]
 
-    with patch("custom_components.govee_h601e.lamp.read_state", new=flaky_read_state):
+    with (
+        patch("custom_components.govee_h601e.lamp.RECONNECT_DELAYS", (0.01,)),
+        patch("custom_components.govee_h601e.lamp.read_state", new=flaky_read_state),
+    ):
         await set_up_lamp("L1")
 
     light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
@@ -426,3 +430,113 @@ async def test_connects_through_one_source_run_one_at_a_time(hass: HomeAssistant
         for entry in entries:
             assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+async def test_failed_read_and_the_connects_after_it_share_one_warning(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An outage has one warning, at its first failed connect. A read that fails after a connect belongs to the same
+    outage, so a connect that fails after it is only debug."""
+    caplog.set_level(logging.INFO, logger="custom_components.govee_h601e")
+    reads: list[object] = []
+
+    async def unanswered_first_read(session: object) -> object:
+        # The poll asks a second time when a read goes unanswered (_read_state), so both reads of the attempt fail.
+        if len(reads) < 2:
+            reads.append(session)
+            ble.visible.discard(ADDRESS)  # the lamp goes out of range as the read goes unanswered
+            raise NoReplyError("no answer")
+        return await read_state(session)  # type: ignore[arg-type]
+
+    with patch("custom_components.govee_h601e.lamp.RECONNECT_DELAYS", (0.01,)):
+        entry = await set_up_lamp("L1")
+        with patch("custom_components.govee_h601e.lamp.read_state", new=unanswered_first_read):
+            ble.visible.discard(ADDRESS)
+            lookups = ble.lookups
+            ble.drop(ADDRESS)
+            await until(lambda: ble.lookups >= lookups + 3)  # three failed connects: the first one warns
+            ble.visible.add(ADDRESS)
+            await until(lambda: bool(reads))
+            lookups = ble.lookups
+            await until(lambda: ble.lookups >= lookups + 2)  # a connect after the unanswered read fails too
+            ble.visible.add(ADDRESS)
+            await until(lambda: entry.runtime_data.available)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "custom_components.govee_h601e.lamp" and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+
+
+async def test_a_handshake_the_lamp_does_not_answer_marks_it_unavailable(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
+    """A handshake without a reply leaves no link. The command fails, and the lamp goes unavailable and reconnects,
+    even though the stack reports no disconnect for the link."""
+
+    async def silent_establish(client_class: Any, device: Any, name: str, **kwargs: Any) -> object:
+        kwargs.pop("disconnected_callback", None)
+        return await ble.establish(client_class, device, name, **kwargs)
+
+    real_handshake = Session._handshake
+    failed: list[Session] = []
+
+    async def unanswered_once(session: Session) -> bytes:
+        if not failed:
+            failed.append(session)
+            raise HandshakeError("no reply to handshake step 1")
+        return await real_handshake(session)
+
+    with (
+        patch("custom_components.govee_h601e.lamp.RECONNECT_DELAYS", (0.01,)),
+        patch("custom_components.govee_h601e.lamp.establish_connection", side_effect=silent_establish),
+    ):
+        entry = await set_up_lamp("L1")
+        lamp = entry.runtime_data
+        light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
+        seen: list[bool] = []
+        lamp.add_listener(lambda: seen.append(lamp.available))
+        lamp.hub.pool.link_lost(ADDRESS, OSError("link gone"))  # the next command must open a new session
+        with patch.object(Session, "_handshake", unanswered_once):
+            with pytest.raises(HomeAssistantError):
+                await hass.services.async_call("light", "turn_off", {"entity_id": light}, blocking=True)
+            await until(lambda: lamp.available)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert failed
+    assert False in seen
+
+
+async def test_a_command_after_unload_fails_as_a_lost_link(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
+    """A command that reaches a lamp already unloaded raises HomeAssistantError and connects nothing."""
+    entry = await set_up_lamp("L1")
+    lamp = entry.runtime_data
+    await set_up_lamp("L2")  # keeps the hub, and its pool, alive after the first lamp unloads
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    connects = ble.connects
+
+    with pytest.raises(HomeAssistantError):
+        await lamp.refresh()
+    assert ble.connects == connects
+
+
+async def test_a_setup_that_fails_after_the_lamp_starts_disconnects_it(hass: HomeAssistant, ble: FakeBle) -> None:
+    """When setup fails after the lamp started, Home Assistant runs the unload callbacks, and the lamp disconnects."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=ADDRESS, data={CONF_ADDRESS: ADDRESS})
+    entry.add_to_hass(hass)
+
+    failing = AsyncMock(side_effect=RuntimeError("a platform broke"))
+    with patch.object(hass.config_entries, "async_forward_entry_setups", new=failing):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert failing.await_count == 1
+    assert all(not link.up for link in ble.links[ADDRESS])

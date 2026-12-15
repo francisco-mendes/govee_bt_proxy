@@ -40,8 +40,10 @@ class GoveeH601EConfigFlow(ConfigFlow, domain=DOMAIN):
         """Pick one of the lamps in range that is not configured yet."""
         if user_input is not None:
             address = user_input[CONF_ADDRESS]
+            await self.async_set_unique_id(address, raise_on_progress=False)
+            self._abort_if_unique_id_configured()  # set up since the form was shown
             name = {info.address: info.name for info in self._unconfigured_lamps()}.get(address)
-            if name is None:  # the lamp left range or was configured since the form was shown
+            if name is None:  # the lamp left range since the form was shown
                 return self.async_abort(reason="lamp_not_found")
             self._address = address
             self._name = name

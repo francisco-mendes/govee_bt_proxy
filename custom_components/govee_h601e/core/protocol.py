@@ -76,6 +76,10 @@ class Reply:
     cmd: int
     payload: bytes  # bytes 2..18
 
+    def __post_init__(self) -> None:
+        if len(self.payload) != MAX_PAYLOAD:
+            raise ReplyError(f"reply payload must be {MAX_PAYLOAD} bytes, got {len(self.payload)}")
+
     @property
     def key(self) -> tuple[ProType, int]:
         return self.pro, self.cmd

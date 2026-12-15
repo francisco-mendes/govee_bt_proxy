@@ -12,10 +12,12 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 
 from .arguments import RgbAction, add_command, targets_type, verbose_parent, whole_number, zone_flag
 from .config import LampTable, Light, ScanAll, Targets, load_lamp_table
+from .connector import Connector
 from .console import configure_logging, discover_lights, execute, print_fail, print_results
 from .errors import ConfigError, H601EError, ScanError
 from .frames import ZoneFlags, brightness, color, temperature, zone_baseline, zone_flags_frame
@@ -184,7 +186,7 @@ def round_a_plan(lamps: Mapping[str, Light], library: Sequence[Scene]) -> dict[L
 async def round_a(sessions: Mapping[str, Session], plan: Mapping[Light, Sequence[Step]]) -> tuple[LampResult, ...]:
     """Play every lamp's steps concurrently. A lamp's failure is its own result; the others run to their end.
 
-    Call this inside open_sessions, so that the sessions close only after every lamp's steps have ended.
+    Call it while the sessions are open, so that they close only after every lamp's steps have ended.
     """
     lights = tuple(plan)
     outcomes = await asyncio.gather(
@@ -197,9 +199,31 @@ async def round_a(sessions: Mapping[str, Session], plan: Mapping[Light, Sequence
 
 
 def round_a_lights(targets: Targets, parser: argparse.ArgumentParser) -> tuple[Light, ...]:
-    if isinstance(targets, ScanAll) or sorted(light.name for light in targets) != sorted(ROUND_A_LAMPS):
+    if isinstance(targets, ScanAll) or sorted(light.name.upper() for light in targets) != sorted(ROUND_A_LAMPS):
         parser.error(f"round-a needs exactly the lamps {','.join(ROUND_A_LAMPS)} from the lamp file")
     return targets
+
+
+async def play_round(
+    plan: Mapping[Light, Sequence[Step]], opener: SessionOpener | None = None
+) -> tuple[LampResult, ...]:
+    """Connect each lamp of the plan, play the round on those that opened, and give one result per lamp in plan order.
+
+    A lamp that cannot be opened fails alone, as a lamp whose program fails does: the others still play. Every session
+    that opened closes after the round has ended.
+    """
+    source = Connector() if opener is None else opener
+    failed: dict[Light, LampResult] = {}
+    async with AsyncExitStack() as stack:
+        sessions: dict[str, Session] = {}
+        for light in plan:
+            try:
+                sessions[light.name] = await stack.enter_async_context(source.session(light.address, light.name))
+            except Exception as exc:
+                failed[light] = LampResult(light, exc)
+        played = {light: steps for light, steps in plan.items() if light.name in sessions}
+        results = {result.light: result for result in await round_a(sessions, played)}
+    return tuple(failed[light] if light in failed else results[light] for light in plan)
 
 
 async def run_round_a(
@@ -209,15 +233,12 @@ async def run_round_a(
 ) -> int:
     """Plan the round, then connect the lamps and play it. A plan that cannot be built connects nothing."""
     try:
-        plan = round_a_plan({light.name: light for light in lights}, bundled_library() if library is None else library)
+        plan = round_a_plan(
+            {light.name.upper(): light for light in lights}, bundled_library() if library is None else library
+        )
     except H601EError as exc:
         return print_fail(failure_reason(exc))
-    try:
-        async with open_sessions(lights, opener) as sessions:
-            results = await round_a(sessions, plan)
-    except LampOpenError as exc:
-        return print_fail(str(exc))
-    return print_results(results)
+    return print_results(await play_round(plan, opener))
 
 
 async def run_gatt(targets: Targets, table: LampTable, opener: SessionOpener | None = None) -> int:

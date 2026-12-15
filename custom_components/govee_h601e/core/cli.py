@@ -12,6 +12,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from .arguments import verbose_parent
 from .client import send
 from .commands import ControlCommand, build_parser, command_from
 from .config import LampTable, load_lamp_table, socket_path
@@ -20,11 +21,14 @@ from .errors import ConfigError, H601EError, SceneError, WireError
 from .runner import SessionOpener
 from .scenes import bundled_library
 
+VERBOSE_FLAGS = ("-v", "--verbose")
+
 
 def _scenes_main(arguments: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m govee_h601e scenes",
         description="List the bundled scenes. Needs no target and does not connect.",
+        parents=[verbose_parent()],
     )
     parser.parse_args(list(arguments))
     try:
@@ -60,8 +64,9 @@ def main(
     """Run the CLI. `table`, `opener` and `socket` are injected by tests; by default the user's lamp file, bleak and
     the lamp server's socket are used. An injected `opener` means the command runs directly, never on a server."""
     arguments = list(sys.argv[1:] if argv is None else argv)
-    if arguments[:1] == ["scenes"]:
-        return _scenes_main(arguments[1:])
+    position = next((index for index, argument in enumerate(arguments) if argument not in VERBOSE_FLAGS), None)
+    if position is not None and arguments[position] == "scenes":
+        return _scenes_main(arguments[:position] + arguments[position + 1 :])
     try:
         lamp_table = load_lamp_table() if table is None else table
     except ConfigError as exc:

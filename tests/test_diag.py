@@ -10,7 +10,7 @@ from unittest import mock
 import support  # noqa: F401
 from support import TABLE, FakeCharacteristic, FakeLamp, FakeService, connector_for, fast_session, fast_timing
 from govee_h601e import console, diag, frames
-from govee_h601e.config import ScanAll
+from govee_h601e.config import LampTable, Light, ScanAll
 from govee_h601e.errors import NotConfirmedError, SceneError
 from govee_h601e.frames import Command, ZoneFlags, power, read, zone_baseline, zone_flags_frame
 from govee_h601e.programs import Program, color_submode_check, static
@@ -65,6 +65,12 @@ class Parsing(unittest.TestCase):
             with self.subTest(targets=targets), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     diag.round_a_lights(targets, parser)
+
+    def test_round_a_takes_lamp_names_in_any_case(self) -> None:
+        lower = LampTable(tuple(Light(light.name.lower(), light.address) for light in TABLE.lights))
+        parser = diag.build_parser(lower)
+        args = parser.parse_args(["l1,l2,l3,l4", "round-a"])
+        self.assertEqual(len(diag.round_a_lights(args.targets, parser)), 4)
 
     def test_help_exits_cleanly_and_lists_the_subcommands(self) -> None:
         out = io.StringIO()
@@ -163,14 +169,19 @@ class RoundAExecution(unittest.IsolatedAsyncioTestCase):
         self.assertIn("color mode: the lamp reports SceneMode", by_name["L1"].reason)
         self.assertTrue(by_name["L2"].ok)
 
-    async def test_an_open_failure_names_the_lamp_and_closes_the_others(self) -> None:
+    async def test_a_lamp_that_cannot_open_fails_alone_and_the_others_play(self) -> None:
         lamps = {L1.address: FakeLamp(), L2.address: FakeLamp(answer_hs2=False)}
-        out = io.StringIO()
+        plan = {
+            L1: (diag.Step("red", static([frames.color(RED)], color_submode_check())),),
+            L2: (diag.Step("blue", static([frames.color(BLUE)], color_submode_check())),),
+        }
         connector = connector_for(lamps, timing=fast_timing(handshake_timeout=0.05))
-        with contextlib.redirect_stdout(out):
-            code = await diag.run_round_a(TABLE.lights, opener=connector)
-        self.assertEqual(code, 1)
-        self.assertTrue(out.getvalue().startswith("FAIL: L2: no reply to handshake step 2"), out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            results = await diag.play_round(plan, connector)
+        by_name = {result.light.name: result for result in results}
+        self.assertEqual(by_name["L2"].reason, "no reply to handshake step 2 within 0.05 s")
+        self.assertTrue(by_name["L1"].ok)
+        self.assertIn(frames.color(RED), lamps[L1.address].frames)
         self.assertEqual(lamps[L1.address].disconnects, 1)
 
     async def test_an_empty_scene_library_connects_nothing_and_fails(self) -> None:

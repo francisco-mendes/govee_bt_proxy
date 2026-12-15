@@ -176,10 +176,12 @@ def parse_command(arguments: Sequence[str], table: LampTable) -> ControlCommand:
     parser = build_parser(table)
     captured = io.StringIO()
     try:
-        with contextlib.redirect_stderr(captured):
+        with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
             args = parser.parse_args(list(arguments))
         return command_from(args)
-    except SystemExit:
+    except SystemExit as stop:
+        if stop.code == 0:  # -h: argparse printed the help, and the server has nowhere to send it
+            raise CommandError("help is printed by the control CLI, not by the lamp server") from None
         lines = [line for line in captured.getvalue().splitlines() if line.strip()]
         raise CommandError(lines[-1] if lines else "the command line was not accepted") from None
     except (ValueError, H601EError) as exc:
