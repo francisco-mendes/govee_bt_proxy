@@ -71,7 +71,7 @@ The scene library ships inside the package, at `govee_h601e/data/scenes.json`.
 | --- | --- | --- |
 | `on`, `off` | | power |
 | `bright` | `PCT` (0..100) | brightness |
-| `temp` | `K` (2200..6500) | white color temperature |
+| `temp` | `K` (2700..6500) | white color temperature |
 | `color` | `R G B` (0..255) | color on the whole lamp |
 | `ring` | `R G B` | color on the ring zone |
 | `center` | `R G B` | color on the center zone |
@@ -159,7 +159,7 @@ entry is one lamp; the entry title is the advertised name.
 
 Each lamp has three entities:
 
-- `light`: on/off, brightness, RGB, color temperature 2200-6500 K, and an effect list of the library scenes.
+- `light`: on/off, brightness, RGB, color temperature 2700-6500 K, and an effect list of the library scenes.
 - `select` Zone: `center`, `ring` or `both`. Sends the zone frame, which also turns the lamp on.
 - `select` Speed: `slow`, `medium` or `fast`.
 

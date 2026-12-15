@@ -22,7 +22,7 @@ INDEX = build_scene_index(LIBRARY)
 
 
 def test_kelvin_is_clamped_to_the_lamp_range() -> None:
-    assert kelvin_from_ha(1000) == Kelvin(2200)
+    assert kelvin_from_ha(1000) == Kelvin(2700)
     assert kelvin_from_ha(9000) == Kelvin(6500)
     assert kelvin_from_ha(4000) == Kelvin(4000)
 
