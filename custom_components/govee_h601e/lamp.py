@@ -9,7 +9,6 @@ HomeAssistantError.
 import asyncio
 import contextlib
 import logging
-from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -66,15 +65,9 @@ class Hub:
         self.scenes = scenes
         self.lamps: dict[str, Lamp] = {}
         # serialize_connects is off: the Connector's single lock would let a lamp that is switched off hold up the
-        # reconnect of every other lamp. Neither bleak nor bleak-retry-connector serializes connects, and BlueZ rejects
-        # a second LE connect on one adapter with org.bluez.Error.InProgress, so `connect_lock` serializes them per
-        # adapter or proxy instead.
-        self.connect_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # reconnect of every other lamp. Connects to one adapter or proxy are not serialized here: bleak-retry-connector
+        # retries each one, and Home Assistant's Bluetooth manager allocates the proxy's connection slots.
         self.pool = LampPool(Connector(connect=self._connect, serialize_connects=False))
-
-    def connect_lock(self, device: BLEDevice) -> asyncio.Lock:
-        """The lock for the adapter or proxy that makes the connect: the scanner source the BLE device came from."""
-        return self.connect_locks[device.details["source"]]
 
     async def _connect(self, target: Any) -> Client:
         """The Connector's connect function: the lamp registered under this address establishes its link. A command
@@ -172,14 +165,13 @@ class Lamp:
         device = self._ble_device()
         if device is None:
             raise NotInRange(f"{self.address} is not in range")
-        async with self.hub.connect_lock(device):
-            client = await establish_connection(
-                BleakClientWithServiceCache,
-                device,
-                self.name,
-                disconnected_callback=self._on_disconnect,
-                ble_device_callback=lambda: self._ble_device() or device,
-            )
+        client = await establish_connection(
+            BleakClientWithServiceCache,
+            device,
+            self.name,
+            disconnected_callback=self._on_disconnect,
+            ble_device_callback=lambda: self._ble_device() or device,
+        )
 
         self._client = client
         return client

@@ -57,7 +57,6 @@ class FakeBle:
         self.lamps: dict[str, FakeLamp] = {address: FakeLamp() for address in ADDRESSES.values()}
         self.links: dict[str, list[Link]] = {address: [] for address in ADDRESSES.values()}
         self.visible: set[str] = set(ADDRESSES.values())
-        self.sources: dict[str, str] = {}  # the adapter each lamp is seen through; "hci0" when not set
         self.connects = 0
         self.lookups = 0
 
@@ -66,7 +65,7 @@ class FakeBle:
         self.lookups += 1
         if address not in self.visible:
             return None
-        return SimpleNamespace(address=address, details={"source": self.sources.get(address, "hci0")})
+        return SimpleNamespace(address=address, details={"source": "hci0"})
 
     async def establish(
         self, client_class: Any, device: SimpleNamespace, name: str, disconnected_callback: Any = None, **_: Any
