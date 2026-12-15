@@ -78,6 +78,18 @@ async def test_user_step_aborts_when_the_chosen_lamp_has_left(hass: HomeAssistan
     assert result["reason"] == "lamp_not_found"
 
 
+async def test_lamp_set_up_after_the_form_was_shown_aborts_as_already_configured(hass: HomeAssistant) -> None:
+    with patch(
+        "custom_components.govee_h601e.config_flow.bluetooth.async_discovered_service_info",
+        return_value=[LAMP],
+    ):
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+        MockConfigEntry(domain=DOMAIN, unique_id=LAMP.address, data={CONF_ADDRESS: LAMP.address}).add_to_hass(hass)
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_ADDRESS: LAMP.address})
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
 async def test_user_step_claims_a_lamp_with_a_pending_discovery_flow(hass: HomeAssistant) -> None:
     """The advertisement opened a discovery flow that is waiting for confirmation. Picking the lamp in the user step
     creates the entry, and the waiting discovery flow goes away."""

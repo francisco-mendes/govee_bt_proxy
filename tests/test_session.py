@@ -295,5 +295,61 @@ class GattInventory(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.characteristics[0].properties, ("write", "notify"))
 
 
+class _HungWriteLamp(FakeLamp):
+    """A write that never completes, as a proxy that stops answering mid-write does, once `hang_writes` is set."""
+
+    hang_writes = False
+
+    async def write_gatt_char(self, char_specifier: str, data: bytes, response: bool = False) -> None:
+        if self.hang_writes:
+            await asyncio.Event().wait()
+        await super().write_gatt_char(char_specifier, data, response)
+
+
+class Deadlines(unittest.IsolatedAsyncioTestCase):
+    async def test_a_request_whose_write_never_completes_fails_within_its_timeout(self) -> None:
+        lamp = _HungWriteLamp()
+        async with fast_session(lamp, timing=fast_timing(request_timeout=0.05)) as session:
+            lamp.hang_writes = True
+            with self.assertRaisesRegex(NoReplyError, "no reply to WRITE 0x01"):
+                await asyncio.wait_for(session.request(power(True)), 1)
+
+    async def test_a_handshake_whose_write_never_completes_fails_within_its_timeout(self) -> None:
+        lamp = _HungWriteLamp()
+        lamp.hang_writes = True
+        with self.assertRaisesRegex(HandshakeError, "handshake step 1"):
+            await asyncio.wait_for(fast_session(lamp).open(), 1)
+
+
+class LinkFailures(unittest.IsolatedAsyncioTestCase):
+    async def test_a_heartbeat_write_that_fails_fails_the_request_waiting_for_its_reply_at_once(self) -> None:
+        lamp = FakeLamp(echo=False, answer_reads=False)
+        timing = fast_timing(request_timeout=5.0, heartbeat_interval=0.02)
+        async with fast_session(lamp, timing=timing) as session:
+            pending = asyncio.create_task(session.request(power(True)))
+            await asyncio.sleep(0.01)
+            lamp.fail_writes = True
+            with self.assertLogs("govee_h601e.session", "WARNING"), self.assertRaisesRegex(OSError, "write failed"):
+                await asyncio.wait_for(pending, 1)
+
+    async def test_a_request_cancelled_while_waiting_keeps_its_late_reply_from_the_next_request(self) -> None:
+        # Request A is cancelled before its reply. Its late reply (7) arrives while request B (same key) waits out the
+        # late-reply window, so B must receive the lamp's own answer to B (power off: 0).
+        lamp = FakeLamp(echo=False, answer_reads=False)
+        timing = fast_timing(request_timeout=5.0, late_reply_window=0.2)
+        async with fast_session(lamp, timing=timing) as session:
+            first = asyncio.create_task(session.request(read(Command.POWER)))
+            await asyncio.sleep(0.01)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            second = asyncio.create_task(session.request(read(Command.POWER)))
+            await asyncio.sleep(0.02)
+            lamp.notify_plain(_echo_of(ProType.READ, Command.POWER, b"\x07"), SESSION_KEY)
+            lamp.answer_reads = True
+            reply = await second
+            self.assertEqual(reply.payload[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

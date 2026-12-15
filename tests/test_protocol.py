@@ -139,6 +139,14 @@ class ValueTypes(unittest.TestCase):
             SpeedLevel(3)
 
 
+class ReplyShape(unittest.TestCase):
+    def test_a_reply_payload_is_always_seventeen_bytes(self) -> None:
+        # A short payload used to reach the readers, where payload[0] raised IndexError instead of ReplyError.
+        for payload in (b"", b"\x01", bytes(16), bytes(18)):
+            with self.subTest(length=len(payload)), self.assertRaises(ReplyError):
+                Reply(ProType.READ, 0x01, payload)
+
+
 class TypedReplies(unittest.TestCase):
     def test_power_and_brightness_decode(self) -> None:
         self.assertTrue(power_state(Reply(ProType.READ, 0x01, b"\x01" + bytes(16))))

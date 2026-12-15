@@ -32,6 +32,13 @@ class Parsing(unittest.TestCase):
         with self.assertRaisesRegex(CommandError, "L9"):
             parse_command(["L9", "on"], TABLE)
 
+    def test_help_is_not_printed_to_the_server_output(self) -> None:
+        # argparse prints -h to stdout; parse_command runs in the lamp server, which must not print it.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaisesRegex(CommandError, "control CLI"):
+            parse_command(["-h"], TABLE)
+        self.assertEqual(out.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

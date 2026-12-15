@@ -199,5 +199,38 @@ class ConnectSerialization(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(most, 2)
 
 
+class CancelledConnect(unittest.IsolatedAsyncioTestCase):
+    async def test_a_default_connect_cancelled_midway_disconnects_the_client(self) -> None:
+        class SlowConnect(FakeLamp):
+            async def connect(self) -> object:
+                await asyncio.sleep(10)
+                return True
+
+        lamp = SlowConnect()
+
+        async def use() -> None:
+            async with Connector(timing=fast_timing()).session("AA"):
+                pass
+
+        with mock.patch.object(connector_module, "BleakClient", lambda target, timeout: lamp):
+            task = asyncio.create_task(use())
+            await asyncio.sleep(0.01)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(lamp.disconnects, 1)
+
+
+class DisconnectLog(unittest.IsolatedAsyncioTestCase):
+    async def test_a_failed_disconnect_is_one_warning_line_and_its_traceback_is_debug(self) -> None:
+        lamp = FakeLamp(fail_disconnect=True)
+        with self.assertLogs("govee_h601e.connector", logging.DEBUG) as logs:
+            async with connector_for({"AA": lamp}).session("AA"):
+                pass
+        (warning,) = [record for record in logs.records if record.levelno == logging.WARNING]
+        self.assertIsNone(warning.exc_info)
+        self.assertTrue(any(record.levelno == logging.DEBUG and record.exc_info for record in logs.records))
+
+
 if __name__ == "__main__":
     unittest.main()

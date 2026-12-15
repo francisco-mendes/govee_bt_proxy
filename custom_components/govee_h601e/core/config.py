@@ -25,6 +25,7 @@ from .errors import ConfigError
 CONFIG_DIR_NAME = "govee-h601e"
 CONFIG_FILE_NAME = "lights.toml"
 _ADDRESS = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}")
+RESERVED_NAMES = frozenset({"all", "scenes"})
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,7 @@ def parse_lamp_table(text: str) -> LampTable:
         raise ConfigError("lamp file: [lights] must be a table of NAME = \"ADDRESS\" entries")
     lights: list[Light] = []
     for name, address in entries.items():
+        _check_name(name)
         if not isinstance(address, str) or not is_device_address(address):
             raise ConfigError(f"lamp {name}: {address!r} is not a device address such as 0C:4E:A0:E1:68:4E")
         lights.append(Light(name, address.upper()))
@@ -94,6 +96,18 @@ def _reject_duplicates(values: list[str], what: str) -> None:
         if value in seen:
             raise ConfigError(f"lamp file: {what} {value} is listed twice")
         seen.add(value)
+
+
+def _check_name(name: str) -> None:
+    """Refuse a name no target can select. A target list is split at commas and its parts stripped, so a name with a
+    comma or edge whitespace never matches. `all` and `scenes` are read as command-line words before any lamp name.
+    A name that is a device address would win the lookup of that address, whatever lamp the address belongs to."""
+    if not name or name != name.strip() or "," in name:
+        raise ConfigError(f"lamp name {name!r} must not be empty, start or end with a space, or contain a comma")
+    if name.lower() in RESERVED_NAMES:
+        raise ConfigError(f"lamp name {name!r} is reserved: the command line reads it as a word of its own")
+    if is_device_address(name):
+        raise ConfigError(f"lamp name {name!r} looks like a device address; name the lamp, not its address")
 
 
 def config_path(environ: Mapping[str, str] | None = None) -> Path:

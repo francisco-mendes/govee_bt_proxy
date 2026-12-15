@@ -34,7 +34,12 @@ def target_label(target: Target) -> str:
 
 async def _bleak_connect(target: Target, timeout: float) -> Client:
     client = BleakClient(target, timeout=timeout)
-    await client.connect()
+    try:
+        await client.connect()
+    except BaseException:
+        # A connect that fails or is cancelled can leave the link up, and nothing else owns this client yet.
+        await _disconnect(client, target_label(target))
+        raise
     return client
 
 
@@ -85,7 +90,8 @@ async def _disconnect(client: Client, label: str) -> None:
     try:
         await client.disconnect()
     except TRANSPORT_ERRORS as exc:
-        log.warning("%s: disconnect failed", label, exc_info=exc)
+        log.warning("%s: disconnect failed: %r", label, exc)
+        log.debug("%s: disconnect failure", label, exc_info=exc)
 
 
 async def discover(prefix: str = LAMP_NAME_PREFIX, timeout: float = SCAN_TIMEOUT) -> list[str]:

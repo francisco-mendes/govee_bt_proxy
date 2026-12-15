@@ -15,6 +15,7 @@ Factory = Callable[[argparse.Namespace], Any]
 
 
 def parse_targets(text: str, table: LampTable) -> Targets:
+    text = text.strip()
     if text.lower() == ALL_KEYWORD:
         return ScanAll()
     lights: list[Light] = []

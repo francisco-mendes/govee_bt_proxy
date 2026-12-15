@@ -13,7 +13,7 @@ from govee_h601e import scenes
 from govee_h601e.errors import SceneError
 from govee_h601e.protocol import multi_packets
 from govee_h601e.scenes import Scene, SceneCode, SceneType, bundled_library, find, parse_library, read_library, scene_blob
-from govee_h601e.speed import DiySpeedConfig, PageSpeed, SpeedConfig, apply_speed_diy
+from govee_h601e.speed import DiySpeedConfig, PageSpeed, SpeedConfig, apply_speed_diy, apply_speed_v5
 from govee_h601e.values import SpeedLevel
 
 V5_SPEED_LABELS = {"Wave", "Cherry blossoms", "Fall", "Karst Cave", "Ghost", "Starry Sky", "Mars"}
@@ -172,8 +172,30 @@ class SpeedRefusals(unittest.TestCase):
         wave = find(bundled_library(), "Wave")
         self.assertNotEqual(scenes.scene_frames(wave, SpeedLevel.FAST), scenes.scene_frames(wave, SpeedLevel.SLOW))
 
+    def test_speed_level_outside_the_enum_is_a_value_error_naming_the_level(self) -> None:
+        # An index past the three levels used to surface as "page is shorter than its fields say".
+        wave = find(bundled_library(), "Wave")
+        assert isinstance(wave.speed, SpeedConfig)
+        with self.assertRaisesRegex(ValueError, "not a valid SpeedLevel"):
+            apply_speed_v5(wave.blob, wave.speed, 3)  # type: ignore[arg-type]
+        forest = find(bundled_library(), "Forest")
+        assert isinstance(forest.speed, DiySpeedConfig)
+        with self.assertRaisesRegex(ValueError, "not a valid SpeedLevel"):
+            apply_speed_diy(forest.blob, forest.speed, 3)  # type: ignore[arg-type]
+
+    def test_an_empty_blob_is_a_value_error_not_an_index_error(self) -> None:
+        with self.assertRaisesRegex(ValueError, "got an empty blob"):
+            apply_speed_v5(b"", _one_page_config(), SpeedLevel.FAST)
+        with self.assertRaisesRegex(ValueError, "got an empty blob"):
+            apply_speed_diy(b"", DiySpeedConfig(((1, 2, 3), (4, 5, 6))), SpeedLevel.FAST)
+
 
 class Lookup(unittest.TestCase):
+    def test_find_treats_any_whitespace_run_as_one_space(self) -> None:
+        # The library writes 'Milky Way' with a no-break space, which a typed name with plain spaces must find.
+        self.assertEqual(find(bundled_library(), "Milky Way").label, "Milky\xa0Way")
+        self.assertEqual(find(bundled_library(), "  milky   WAY ").label, "Milky\xa0Way")
+
     def test_find_ignores_case(self) -> None:
         self.assertEqual(find(bundled_library(), "deep SEA").label, "Deep sea")
 

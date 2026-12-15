@@ -189,7 +189,8 @@ class Session:
                 try:
                     await self._transport.stop_notify(NOTIFY_UUID)
                 except TRANSPORT_ERRORS as exc:
-                    log.warning("%s: stopping notifications failed", self.name, exc_info=exc)
+                    log.warning("%s: stopping notifications failed: %r", self.name, exc)
+                    log.debug("%s: stopping notifications failure", self.name, exc_info=exc)
 
     async def send(self, frame: bytes) -> None:
         """Write one frame without waiting for an answer."""
@@ -221,21 +222,25 @@ class Session:
         future: asyncio.Future[Reply] = loop.create_future()
         self._pending[key] = future
         try:
-            await self._write(frame)
-            try:
-                async with asyncio.timeout(limit):
-                    return await future
-            except TimeoutError:
-                # asyncio.timeout turns its cancellation into TimeoutError even when the future was completed in the
-                # same loop pass: that reply, or the fail_link() error, arrived first and wins. result() returns it
-                # or raises it. Only a future the timeout itself cancelled is a missing reply.
-                if future.done() and not future.cancelled():
-                    return future.result()
-                self._quarantine[key] = loop.time() + self._timing.late_reply_window
-                raise NoReplyError(f"no reply to {_describe(key)} within {limit:g} s") from None
+            # The write is inside the deadline too: a write that never completes must not outlast the request.
+            async with asyncio.timeout(limit) as deadline:
+                await self._write(frame)
+                return await future
+        except TimeoutError:
+            if not deadline.expired():
+                raise  # a transport error from the write, not our deadline
+            # asyncio.timeout turns its cancellation into TimeoutError even when the future was completed in the
+            # same loop pass: that reply, or the fail_link() error, arrived first and wins. result() returns it
+            # or raises it.
+            if future.done() and not future.cancelled():
+                return future.result()
+            raise NoReplyError(f"no reply to {_describe(key)} within {limit:g} s") from None
         finally:
             if self._pending.get(key) is future:
                 del self._pending[key]
+            if not future.done() or future.cancelled():
+                # No answer came and the lamp may still send one: the next request with this key waits the window out.
+                self._quarantine[key] = loop.time() + self._timing.late_reply_window
 
     def gatt_services(self) -> tuple[ServiceInfo, ...]:
         return tuple(
@@ -253,17 +258,19 @@ class Session:
         return key[:SESSION_KEY_SIZE]
 
     async def _handshake_step(self, step: int) -> bytes:
-        await self._transport.write_gatt_char(WRITE_UUID, handshake(step), response=False)
         inbox = self._handshake_inbox
         assert inbox is not None
         try:
-            async with asyncio.timeout(self._timing.handshake_timeout):
+            async with asyncio.timeout(self._timing.handshake_timeout) as deadline:
+                await self._transport.write_gatt_char(WRITE_UUID, handshake(step), response=False)
                 while True:
                     reply = _decode(await inbox.get(), COMM_KEY)
                     if reply is not None and reply.pro is ProType.HANDSHAKE and reply.cmd == step:
                         return reply.payload
                     log.debug("%s: ignored a notification while waiting for handshake step %d", self.name, step)
         except TimeoutError:
+            if not deadline.expired():
+                raise  # a transport error from the write, not our deadline
             raise HandshakeError(
                 f"no reply to handshake step {step} within {self._timing.handshake_timeout:g} s"
             ) from None
@@ -323,5 +330,4 @@ class Session:
                 self._last_write = loop.time()
         except TRANSPORT_ERRORS as exc:
             log.warning("%s: heartbeat write failed; the next command reports the lost link", self.name, exc_info=exc)
-            if self._link_failure is None:  # a failure that fail_link() recorded while the write was in flight wins
-                self._link_failure = exc
+            self.fail_link(exc)  # keeps an earlier failure, and fails the requests now waiting for a reply

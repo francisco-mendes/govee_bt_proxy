@@ -54,6 +54,17 @@ async def test_light_color_temperature_and_rgb(hass: HomeAssistant, set_up_lamp:
     assert tuple(state.attributes["rgb_color"]) == (255, 0, 0)
 
 
+async def test_rgb_is_not_reported_before_a_color_is_sent(hass: HomeAssistant, set_up_lamp: SetUpLamp) -> None:
+    """The lamp does not report its color and nothing has set one, so the light shows no RGB value rather than white."""
+    await set_up_lamp("L1")
+    light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
+
+    await call(hass, "light", "turn_on", {"entity_id": light})
+    state = hass.states.get(light)
+    assert state.attributes["color_mode"] == "rgb"
+    assert state.attributes.get("rgb_color") is None
+
+
 async def test_rgb_with_brightness_in_one_call(hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle) -> None:
     await set_up_lamp("L1")
     light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")

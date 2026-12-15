@@ -47,7 +47,7 @@ def _line(document: dict[str, Any]) -> bytes:
 def _document(line: bytes) -> dict[str, Any]:
     try:
         document = json.loads(line)
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:  # RecursionError: nested deeper than the parser allows
         raise WireError(f"malformed message: {exc}") from exc
     if not isinstance(document, dict):
         raise WireError(f"a message must be a JSON object, got {type(document).__name__}")

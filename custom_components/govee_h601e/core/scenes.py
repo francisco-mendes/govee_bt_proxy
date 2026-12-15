@@ -250,14 +250,20 @@ def bundled_library() -> tuple[Scene, ...]:
     return read_library(resources.files(__package__) / "data" / BUNDLED_LIBRARY_NAME)
 
 
+def _lookup_key(text: str) -> str:
+    """A scene name as the lookup compares it: case-insensitive, and every run of whitespace counts as one space.
+    The library has one no-break space (in Milky Way), which a typed name with a plain space must still find."""
+    return " ".join(text.split()).casefold()
+
+
 def find(library: Sequence[Scene], name: str) -> Scene:
-    """The single scene in `library` whose label equals `name`, ignoring case."""
-    wanted = name.lower()
-    hits = [scene for scene in library if scene.label.lower() == wanted]
+    """The single scene in `library` whose label equals `name` under `_lookup_key`."""
+    wanted = _lookup_key(name)
+    hits = [scene for scene in library if _lookup_key(scene.label) == wanted]
     if len(hits) == 1:
         return hits[0]
     if hits:
         raise SceneError(f"scene {name!r} is ambiguous: {', '.join(hit.label for hit in hits)}")
-    by_lower = {scene.label.lower(): scene.label for scene in library}
-    close = [by_lower[match] for match in difflib.get_close_matches(wanted, by_lower, n=5, cutoff=0.4)]
+    by_key = {_lookup_key(scene.label): scene.label for scene in library}
+    close = [by_key[match] for match in difflib.get_close_matches(wanted, by_key, n=5, cutoff=0.4)]
     raise SceneError(f"no scene named {name!r}; closest matches: {', '.join(close) or 'none'}")

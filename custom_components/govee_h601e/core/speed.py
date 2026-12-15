@@ -35,6 +35,10 @@ _DIY_BODY_SPEED = 3
 DIY_BLOCK_COUNT = 2
 
 
+def _layout_text(blob: bytes) -> str:
+    return f"0x{blob[0]:02x}" if blob else "an empty blob"
+
+
 def _check_levels(what: str, levels: Levels) -> None:
     if len(levels) != LEVEL_COUNT:
         raise ValueError(f"{what}: speed values must be {LEVEL_COUNT} bytes, got {levels!r}")
@@ -81,9 +85,10 @@ class DiySpeedConfig:
 
 def apply_speed_diy(blob: bytes, config: DiySpeedConfig, level: SpeedLevel) -> bytes:
     """Return the type-5 `blob` with the speed byte of both blocks set for `level`. Raises ValueError for any
-    other layout or a blob that does not hold two well-formed blocks."""
-    if blob[0] != DIY_LAYOUT:
-        raise ValueError(f"diy speed is only implemented for layout 0x{DIY_LAYOUT:02x}, got 0x{blob[0]:02x}")
+    other layout, an unknown level, or a blob that does not hold two well-formed blocks."""
+    level = SpeedLevel(level)
+    if not blob or blob[0] != DIY_LAYOUT:
+        raise ValueError(f"diy speed is only implemented for layout 0x{DIY_LAYOUT:02x}, got {_layout_text(blob)}")
     out = bytearray(blob)
     pos = _DIY_BLOCKS_START
     for levels in config.blocks:
@@ -96,8 +101,8 @@ def apply_speed_diy(blob: bytes, config: DiySpeedConfig, level: SpeedLevel) -> b
 
 def apply_speed_v5(blob: bytes, config: SpeedConfig, level: SpeedLevel) -> bytes:
     """Return the V5 `blob` with the speed fields set for `level`. Raises ValueError for any other layout."""
-    if blob[0] != V5_LAYOUT:
-        raise ValueError(f"speed is only implemented for layout 0x{V5_LAYOUT:02x}, got 0x{blob[0]:02x}")
+    if not blob or blob[0] != V5_LAYOUT:
+        raise ValueError(f"speed is only implemented for layout 0x{V5_LAYOUT:02x}, got {_layout_text(blob)}")
     return _apply(blob, _V5_COUNT_AT, config, level)
 
 
@@ -107,7 +112,9 @@ def apply_speed_rgbic(blob: bytes, config: SpeedConfig, level: SpeedLevel) -> by
 
 
 def _apply(blob: bytes, count_at: int, config: SpeedConfig, level: SpeedLevel) -> bytes:
-    """Raises ValueError when the blob ends inside a page or a page is shorter than its own fields say."""
+    """Raises ValueError for an unknown level, when the blob ends inside a page, or when a page is shorter than its
+    own fields say."""
+    level = SpeedLevel(level)
     out = bytearray(blob)
     if count_at >= len(out):
         raise ValueError("blob is too short to hold a page count")

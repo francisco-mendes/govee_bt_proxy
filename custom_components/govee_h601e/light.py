@@ -54,9 +54,9 @@ class GoveeLight(LampEntity, LightEntity):
         return ColorMode.COLOR_TEMP if self._lamp.light.kelvin is not None else ColorMode.RGB
 
     @property
-    def rgb_color(self) -> tuple[int, int, int]:
+    def rgb_color(self) -> tuple[int, int, int] | None:
         rgb = self._lamp.light.rgb
-        return (rgb.r, rgb.g, rgb.b)
+        return None if rgb is None else (rgb.r, rgb.g, rgb.b)
 
     @property
     def color_temp_kelvin(self) -> int | None:

@@ -200,6 +200,12 @@ class Verbose(unittest.TestCase):
             cli.main(["L1", "on"], opener=connector_for({L1.address: FakeLamp()}), table=TABLE)
         self.assertEqual(PACKAGE_LOGGER.level, logging.WARNING)
 
+    def test_scenes_listing_takes_verbose_before_or_after_the_word(self) -> None:
+        for argv in (["-v", "scenes"], ["scenes", "--verbose"]):
+            with self.subTest(argv=argv), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(argv), 0)
+                self.assertEqual(len(out.getvalue().splitlines()), 76)
+
 
 class ParsingAndUsage(unittest.TestCase):
     def test_scene_name_with_spaces_and_speed_builds_the_program(self) -> None:
@@ -252,6 +258,9 @@ class ParsingAndUsage(unittest.TestCase):
         unknown = parse("BB:CC:DD:EE:FF:00", "on").targets
         self.assertEqual(unknown, (Light("BB:CC:DD:EE:FF:00", "BB:CC:DD:EE:FF:00"),))
         self.assertIsInstance(parse("all", "on").targets, ScanAll)
+
+    def test_all_ignores_surrounding_spaces(self) -> None:
+        self.assertIsInstance(parse(" all ", "on").targets, ScanAll)
 
     def test_zone_flags_are_booleans_for_the_program(self) -> None:
         args = parse("L1", "zone", "1", "0")

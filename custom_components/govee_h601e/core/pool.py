@@ -50,7 +50,11 @@ class LampPool:
         self._held: dict[str, _Held] = {}
 
     def _slot(self, target: Target) -> _Held:
-        return self._held.setdefault(target_label(target), _Held())
+        label = target_label(target)
+        slot = self._held.get(label)
+        if slot is None:
+            slot = self._held[label] = _Held()
+        return slot
 
     async def _live(self, slot: _Held, target: Target, name: str | None) -> Session:
         """The slot's session, opened first if there is none or its link is known to be down. The slot is locked."""
@@ -112,9 +116,10 @@ class LampPool:
             await self._drop(slot)
 
     async def close(self) -> None:
-        """Close and disconnect every lamp, all at once. A lamp that fails to close is logged, not raised."""
-        slots = list(self._held.items())
-        outcomes = await asyncio.gather(*(self._drop(slot) for _, slot in slots), return_exceptions=True)
-        for (label, _), outcome in zip(slots, outcomes):
+        """Close and disconnect every lamp, all at once, each after a command already running on it has ended. A lamp
+        that fails to close is logged, not raised."""
+        labels = list(self._held)
+        outcomes = await asyncio.gather(*(self.release(label) for label in labels), return_exceptions=True)
+        for label, outcome in zip(labels, outcomes):
             if isinstance(outcome, BaseException):
                 log.warning("%s: closing failed", label, exc_info=outcome)

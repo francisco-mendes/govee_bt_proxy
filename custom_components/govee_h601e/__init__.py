@@ -32,6 +32,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     lamp = Lamp(hub, address, entry.title)
     entry.runtime_data = lamp
     lamp.start()
+    # Home Assistant runs unload callbacks when setup fails too, so a lamp that started is disconnected then as well.
+    entry.async_on_unload(lamp.close)
 
     stop_listener: Callable[[], None] | None = None
 
