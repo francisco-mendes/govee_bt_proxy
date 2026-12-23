@@ -29,8 +29,6 @@ Open items for govee-ble. Status as of the last session; everything not listed h
 
 ## Decisions and housekeeping
 
-- [ ] Delete the decompiled app folders `apk/`, `apk_720/`, `jadx720/` (about 1 GB, git-ignored)? Kept for now. Only
-  `jadx720/` is searchable text.
 - [ ] Redistribution rights of `govee_h601e/data/scenes.json` (Govee's scene data) are unknown; no Govee terms found.
 
 ## Known limits (accepted, documented in PROTOCOL.md)

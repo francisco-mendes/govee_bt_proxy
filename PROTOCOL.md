@@ -343,7 +343,7 @@ cannot be told apart.
 
 ## Research notes (read from sources)
 
-From the decompiled Govee Home 7.2.30 (`jadx720/`), the public projects steinseifers/ha-govee-h601e-ble,
+From the decompiled Govee Home 7.2.30, the public projects steinseifers/ha-govee-h601e-ble,
 Beshelmek/govee_ble_lights and wez/govee2mqtt, and egold555/Govee-Reverse-Engineering issue 11. Every item is
 **unverified** on a lamp unless it says it was tried. The app calls this family H601EF (goodsType 311).
 

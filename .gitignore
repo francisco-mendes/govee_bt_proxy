@@ -5,8 +5,3 @@ __pycache__/
 *.egg-info/
 build/
 dist/
-
-# Govee Home APKs and their decompiled sources: large, third-party
-apk/
-apk_720/
-jadx720/
