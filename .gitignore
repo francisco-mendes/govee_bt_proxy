@@ -10,6 +10,3 @@ dist/
 apk/
 apk_720/
 jadx720/
-
-# Lamp table mounted into the dev container
-.devcontainer/lights.toml

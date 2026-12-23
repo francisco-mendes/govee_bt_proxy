@@ -5,12 +5,10 @@ records what has been observed on a lamp and what has not.
 
 Requires Python 3.14 (the only version tested), and `bleak` and `pycryptodome` (declared in `pyproject.toml`).
 
-Development happens in the dev container (`.devcontainer/`). It uses the host's Bluetooth through the host's BlueZ:
-the host's system D-Bus socket is mounted into the container, so the host needs BlueZ running and nothing else.
-Python, uv and the `.venv` come from `mise.toml`: `mise bootstrap` (run by the container's start command) installs
+Development happens in a VM without a Bluetooth adapter, where only the offline tests run. Anything that connects to a
+lamp needs an adapter and a running BlueZ. Python, uv and the `.venv` come from `mise.toml`: `mise bootstrap` installs
 the tools and runs the `bootstrap` task, which runs `uv sync` against `uv.lock`. `mise run test` runs the offline
-suite. Before the first start, create `.devcontainer/lights.toml` (the lamp file below; it is git-ignored and mounted
-into the container). Run from this directory inside the container:
+suite. Run from this directory:
 
     .venv/bin/python -m govee_h601e TARGETS COMMAND [ARGS ...]
 
@@ -49,8 +47,8 @@ Lamp names are not in the package. They come from a TOML file that you keep your
     $XDG_CONFIG_HOME/govee-h601e/lights.toml    (used when XDG_CONFIG_HOME is an absolute path)
     ~/.config/govee-h601e/lights.toml           (otherwise)
 
-It maps each name to a device address, under a `[lights]` table. In the dev container this file is
-`.devcontainer/lights.toml` on the host. For the four lamps of this project:
+It maps each name to a device address, under a `[lights]` table. For the four lamps of
+this project:
 
 ```toml
 [lights]
@@ -186,7 +184,9 @@ The HA tests use fake lamps and a pytest configuration at the repository root. T
 CPython 3.14 venv that is git-ignored (`.venv-ha/`), with Home Assistant and the test plugin:
 
     python3.14 -m venv .venv-ha
-    .venv-ha/bin/python -m pip install pytest-homeassistant-custom-component pycryptodome aiousbwatcher serialx
+    .venv-ha/bin/python -m pip install pytest-homeassistant-custom-component
+    .venv-ha/bin/python -m pip install -c .venv-ha/lib/python3.14/site-packages/homeassistant/package_constraints.txt \
+        habluetooth bleak pycryptodome aiousbwatcher serialx
     .venv-ha/bin/python -m pytest tests_ha -q
 
 ## Tests
