@@ -1,0 +1,3 @@
+[tasks.test]
+description = "Offline test suite"
+run = "uv run python -m unittest discover -s tests"

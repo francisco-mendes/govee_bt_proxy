@@ -1,30 +1,13 @@
 {
   description = "Development tools for govee-h601e";
 
-  inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    nargs = {
-      url = "github:JRMurr/nargs";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-  };
+  inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
-  outputs = {
-    nixpkgs,
-    nargs,
-    ...
-  }: let
+  outputs = {nixpkgs, ...}: let
     pkgs = nixpkgs.legacyPackages.x86_64-linux;
   in {
     devShells.x86_64-linux.default = pkgs.mkShellNoCC {
-      packages = [
-        pkgs.python314
-        pkgs.uv
-        (nargs.lib.mkCli pkgs {
-          name = "dev";
-          file = "commands.nix";
-        })
-      ];
+      packages = [pkgs.python314 pkgs.uv];
       env = {
         UV_PYTHON = pkgs.python314.interpreter;
         UV_PYTHON_DOWNLOADS = "never";
