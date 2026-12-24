@@ -18,6 +18,9 @@ from .values import Kelvin, Percent, Rgb, Segments
 WRITE_GAP = 0.02
 # Gap after each frame of a fade: at most 20 frames per second and lamp, so four lamps can share one proxy.
 FADE_GAP = 0.05
+# The most time a fade makes up for when it takes over from one that was cut. Fades of a held button follow each other
+# more closely than this; without a limit, taking over from a very slow fade would skip the start of the new one.
+FADE_CATCH_UP = 0.5
 
 Mode = Rgb | Kelvin
 
@@ -78,23 +81,36 @@ def blend(start: Look, end: Look, progress: float) -> Look:
     )
 
 
-async def fade(session: Session, start: Look, end: Look, duration: float, reached: Callable[[Look], None]) -> None:
-    """Step the lamp from `start`, which it must already show, to `end`. `reached` gets each look once it is sent, so
-    a caller that cancels the fade knows where the lamp stopped. The end is always sent in full."""
+async def fade(
+    session: Session,
+    start: Look,
+    end: Look,
+    duration: float,
+    began: float,
+    reached: Callable[[Look, float], None],
+    overtaken: Callable[[], bool],
+) -> bool:
+    """Step the lamp from `start`, which it must already show, to `end`, on a clock that started at loop time `began`.
+    `reached` gets each look once it is sent, with the loop time the look was due. The end is always sent in full.
+
+    Stops, and returns False, when `overtaken` says so after a step; asking only then lets every fade make its step
+    however quickly it is overtaken."""
     loop = asyncio.get_running_loop()
-    began = loop.time()
     shown = start
-    while (progress := (loop.time() - began) / duration) < 1:
-        look = blend(start, end, progress)
+    while (now := loop.time()) < began + duration:
+        look = blend(start, end, (now - began) / duration)
         frames = frames_between(shown, look)
         if frames:
             await session.send_all(frames, FADE_GAP)
             shown = look
-            reached(look)
+            reached(look, now)
         else:
             await asyncio.sleep(FADE_GAP)
+        if overtaken():
+            return False
     await session.send_all(frames_between(start, end), WRITE_GAP)
-    reached(end)
+    reached(end, now)
+    return True
 
 
 async def light_up(session: Session, frames: Sequence[bytes]) -> None:

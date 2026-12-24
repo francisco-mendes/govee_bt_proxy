@@ -214,8 +214,46 @@ async def test_commands_do_not_wait_for_a_read_back(hass: HomeAssistant, lamp: F
         await asyncio.sleep(0.01)
     await asyncio.gather(*calls)
     changes = [(at, frame[2]) for at, frame in lamp.writes[before:] if frame[:2] == bytes((0x33, Command.BRIGHTNESS))]
-    assert [level for _, level in changes] == [10, 30, 50, 70, 90]
-    assert changes[-1][0] - changes[0][0] < 0.5
+    sent = [level for _, level in changes]
+    assert sent == sorted(sent)  # steps may be skipped, never reordered
+    assert sent[-1] == 90
+    assert changes[-1][0] - lamp.writes[before][0] < 0.5
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["parallel", "restart"])
+@pytest.mark.parametrize("transition", [0, 0.2, 0.3])
+@pytest.mark.parametrize("write_time", [0.0, 0.06, 0.15])
+async def test_a_held_button_dims_while_it_is_held(
+    hass: HomeAssistant, lamp: FakeLamp, write_time: float, transition: float, restart: bool
+) -> None:
+    """Steps every 100 ms, each computed from the state shown, over a link that is slower than that. In restart mode the
+    automation cancels its previous call. The lamp must follow during the hold and end where the steps add up to."""
+    light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
+    fast_write = lamp.write_gatt_char
+
+    async def slow_write(char: str, data: bytes, response: bool = False) -> None:
+        await asyncio.sleep(write_time)
+        await fast_write(char, data, response)
+
+    lamp.write_gatt_char = slow_write
+    before = len(lamp.frames)
+    calls: list[asyncio.Task[None]] = []
+    for _ in range(20):
+        if restart and calls:
+            calls[-1].cancel()
+        level = hass.states.get(light).attributes["brightness"] - 8
+        calls.append(asyncio.create_task(light_call(hass, "turn_on", brightness=level, transition=transition)))
+        await asyncio.sleep(0.1)
+    held = levels(lamp, before)
+    await asyncio.gather(*calls, return_exceptions=True)
+    await fade_done(hass)
+
+    assert len(held) >= 4
+    assert held == sorted(held, reverse=True)
+    assert held[-1] < 50  # from 80, most of the way to the end
+    shown = hass.states.get(light).attributes["brightness"]
+    assert lamp.brightness == round(shown / 2.55)
+    assert lamp.brightness < 25
 
 
 async def test_a_command_does_not_wait_for_a_poll(hass: HomeAssistant, lamp: FakeLamp) -> None:

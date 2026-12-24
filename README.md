@@ -186,6 +186,9 @@ Transitions and command speed:
 - A fade from off may flash briefly at the old brightness, because the lamp is powered on before it is dimmed.
 - Color, temperature, brightness and power of one call are sent back to back and read back afterwards. A newer command
   does not wait for that read-back or for a poll; a call overtaken this way succeeds without being confirmed.
+- A held button may send steps faster than the Bluetooth link takes them. The light shows each step's target at once, so
+  the next step adds to it; steps the link has no time for are skipped, and the last one always arrives. This also holds
+  for automations in `restart` mode, which cancel the call before.
 
 The state is polled every 30 s while connected. A request waits up to 8 s for the lamp's reply and a handshake step up
 to 15 s, because a reply through a WiFi proxy can be held up for several seconds; a read the lamp leaves unanswered is

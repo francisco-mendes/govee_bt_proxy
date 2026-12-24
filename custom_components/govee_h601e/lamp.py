@@ -36,6 +36,7 @@ from .core.frames import brightness as brightness_frame
 from .core.frames import power as power_frame
 from .core.looks import (
     DIMMEST,
+    FADE_CATCH_UP,
     WRITE_GAP,
     Look,
     Mode,
@@ -138,10 +139,11 @@ class Lamp:
         self._wake = asyncio.Event()  # set by an advertisement, so a backoff sleep ends early
         self._listeners: list[Callable[[], None]] = []
         self._unsubscribe: list[Callable[[], None]] = []
-        self._actual: Actual | None = None  # None: the lamp is as `light` shows it
+        self._actual = Actual(False, look_of(INITIAL_LIGHT))  # `light` is where commands not yet sent will take it
+        self._served: float | None = None  # when the last step of the fade in progress, or just cut, was due
         self._waiting = 0  # commands that have not reached the lamp yet
         self._yielding: asyncio.Task[Any] | None = None  # work on the lamp that a new command cuts short
-        self._fades: set[asyncio.Task[None]] = set()
+        self._light_tasks: set[asyncio.Task[None]] = set()
 
     # Entities subscribe here; every change of state calls each listener.
 
@@ -194,10 +196,10 @@ class Lamp:
         for unsubscribe in self._unsubscribe:
             unsubscribe()
         self._unsubscribe.clear()
-        for task in self._fades:
+        for task in self._light_tasks:
             task.cancel()
-        if self._fades:
-            await asyncio.wait(self._fades)
+        if self._light_tasks:
+            await asyncio.wait(self._light_tasks)
         if self._reconnect is not None:
             self._reconnect.cancel()
             await asyncio.wait([self._reconnect])
@@ -390,11 +392,13 @@ class Lamp:
         lamp does."""
 
         async def action(session: Session) -> None:
-            if self._actual is not None:  # a fade was cut short or left the lamp dimmed: first reach the look it had
-                frames = frames_between(self._actual.look, look_of(self.light))
+            # A fade cut short, a fade to off or an overtaken command left the lamp elsewhere: first go where it was due.
+            look = look_of(self.light)
+            if frames := frames_between(self._actual.look, look):
                 await light_up(session, [power_frame(True), *frames])
-                self._actual = None
+            self._served = None
             await program(session)
+            self._actual = Actual(True, replace(look, mode=None) if command == "scene" else look)
 
         await self._command(action)
         if command is not None:
@@ -406,20 +410,27 @@ class Lamp:
             self.set_zone(zone)
 
     @property
-    def fading(self) -> bool:
-        return bool(self._fades)
+    def busy(self) -> bool:
+        """A light command is on its way or a fade is running."""
+        return bool(self._light_tasks)
+
+    # Light commands. A held button sends them faster than a slow link takes them, and may cancel each call as it makes
+    # the next one. So the light shows a command's target at once, for the next step to be computed from; the command
+    # goes on when its caller is cancelled; and one that another overtakes is dropped, since the newer target includes it.
 
     async def turn_on(
         self, *, brightness: Percent | None = None, mode: Mode | None = None, transition: float = 0
     ) -> None:
         """Light the lamp. What is not given stays as the light shows it, which is where a fade in progress was going.
         With a transition this returns once the fade has started. The light shows the end of the fade throughout."""
+        before = self.light
+        shown = look_of(before)
+        end = Look(brightness or shown.brightness, mode or shown.mode)
+        self.set_light(light_showing(end, before))
 
         async def action(session: Session, started: Callable[[], None]) -> None:
-            before = (self.light, self._actual, self.zone)
-            shown = look_of(self.light)
-            actual = self._actual or Actual(self.light.on, shown)
-            end = Look(brightness or shown.brightness, mode or shown.mode)
+            self._drop_if_overtaken()
+            actual, zone = self._actual, self.zone
             start = actual.look if actual.lit else Look(DIMMEST, end.mode)
             fading = transition > 0 and start != end
 
@@ -431,7 +442,8 @@ class Lamp:
                 or (fading and end.brightness != start.brightness)
             )
             checks: list[Check] = [power_check(True)]
-            frames = [power_frame(True)]
+            # A lamp that a fade was moving a moment ago is on: spare a slow link the frame.
+            frames = [] if fading and actual.lit and self._served is not None else [power_frame(True)]
             if fading and not actual.lit:
                 frames.append(brightness_frame(DIMMEST))  # first, so that the lamp shows its old brightness briefly
             if end.mode is not None and set_mode:
@@ -447,93 +459,110 @@ class Lamp:
             else:
                 await light_up(session, frames)
 
-            self._actual = Actual(True, start) if fading else None
-            self.set_light(light_showing(end, self.light))
+            self._actual = Actual(True, start if fading else end)
             if mode is not None:
                 self._move_zone("temperature" if isinstance(mode, Kelvin) else "color")
             if fading:
                 started()
-                await self._yield_to_commands(fade(session, start, end, transition, self._reached))
-                self._actual = None
+                await self._fade(session, start, end, transition)
+            self._served = None
+            try:
                 await self._yield_to_commands(confirm_all(session, checks))
-                return
-            await self._confirm_or_restore(session, checks, before)
+            except (H601EError, *TRANSPORT_ERRORS):
+                if not fading:
+                    self._actual = actual
+                    self.set_zone(zone)
+                raise
 
-        await self._run_light(action, transition)
+        await self._run_light(action, transition, before)
 
     async def turn_off(self, *, transition: float = 0) -> None:
         """Turn the lamp off, dimming it first with a transition. The brightness it had is kept for the next turn-on."""
+        before = self.light
+        self.set_light(replace(before, on=False))
 
         async def action(session: Session, started: Callable[[], None]) -> None:
-            before = (self.light, self._actual, self.zone)
-            shown = look_of(self.light)
-            actual = self._actual or Actual(self.light.on, shown)
+            self._drop_if_overtaken()
+            actual = self._actual
             end = actual.look
             if transition > 0 and actual.lit and end.brightness.value > DIMMEST.value:
                 end = Look(DIMMEST, end.mode)
-                self._actual = actual
-                self.set_light(replace(self.light, on=False))
                 started()
-                await self._yield_to_commands(fade(session, actual.look, end, transition, self._reached))
+                await self._fade(session, actual.look, end, transition)
             await session.send(power_frame(False))
-            self._actual = None if end == shown else Actual(False, end)
-            self.set_light(replace(self.light, on=False))
-            await self._confirm_or_restore(session, [power_check(False)], before)
+            self._actual = Actual(False, end)
+            self._served = None
+            try:
+                await self._yield_to_commands(confirm_all(session, [power_check(False)]))
+            except (H601EError, *TRANSPORT_ERRORS):
+                self._actual = Actual(actual.lit, end)
+                raise
 
-        await self._run_light(action, transition)
+        await self._run_light(action, transition, before)
 
-    def _reached(self, look: Look) -> None:
-        self._actual = Actual(True, look)
+    def _drop_if_overtaken(self) -> None:
+        if self._waiting:
+            raise Superseded
 
-    async def _confirm_or_restore(
-        self, session: Session, checks: list[Check], before: tuple[LightView, Actual | None, ZoneState | None]
-    ) -> None:
-        """Read the command back. The light already shows it; a lamp that did not take it gets its old state back."""
-        try:
-            await self._yield_to_commands(confirm_all(session, checks))
-        except (H601EError, *TRANSPORT_ERRORS):
-            light, self._actual, zone = before
-            self.set_zone(zone)
-            self.set_light(light)
-            raise
+    async def _fade(self, session: Session, start: Look, end: Look, duration: float) -> None:
+        """Fade until a command waits, then raise Superseded. A fade that takes over from one just cut counts the time
+        since that one's last step was due, writing it included, so that a run of short-lived fades keeps moving it."""
+        now = asyncio.get_running_loop().time()
+        began = now if self._served is None else max(self._served, now - FADE_CATCH_UP)
+
+        def reached(look: Look, due: float) -> None:
+            self._actual = Actual(True, look)
+            self._served = due
+
+        self._served = began
+        if not await fade(session, start, end, duration, began, reached, lambda: self._waiting > 0):
+            raise Superseded
 
     async def _run_light(
-        self, action: Callable[[Session, Callable[[], None]], Awaitable[None]], transition: float
+        self,
+        action: Callable[[Session, Callable[[], None]], Awaitable[None]],
+        transition: float,
+        before: LightView,
     ) -> None:
-        """Run a light command. One with a transition goes on in the background once it reports that it started, so a
-        script does not wait the fade out; errors before that point still reach the caller."""
-        if transition <= 0:
-            with contextlib.suppress(Superseded):
-                await self._command(lambda session: action(session, lambda: None))
-            return
-        started: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        """Run a light command in a task of its own, which goes on if the caller is cancelled. The call returns when the
+        command is done or, with a transition, once the fade has started. An error before that reaches the caller and,
+        unless a newer command has set another target, the light shows `before` again."""
+        answered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        fading = False
 
-        def report(error: Exception | None = None) -> None:
-            if started.done():
+        def answer(error: Exception | None = None) -> None:
+            if answered.done():
                 return
             if error is None:
-                started.set_result(None)
+                answered.set_result(None)
             else:
-                started.set_exception(error)
+                answered.set_exception(error)
+
+        def started() -> None:
+            nonlocal fading
+            fading = True
+            answer()
 
         async def run() -> None:
             try:
-                await self._command(lambda session: action(session, report))
+                await self._command(lambda session: action(session, started))
             except Superseded:
                 pass
             except HomeAssistantError as exc:
-                if started.done():
-                    _LOGGER.warning("%s: transition failed: %s", self.address, exc)
-                report(exc)
+                if not fading and not self._waiting:
+                    self.set_light(before)
+                if answered.done():
+                    _LOGGER.warning("%s: light command failed: %s", self.address, exc)
+                answer(exc)
             except asyncio.CancelledError:
-                report(HomeAssistantError(f"{self.name}: the lamp was closed"))
+                answer(HomeAssistantError(f"{self.name}: the lamp was closed"))
                 raise
-            report()
+            answer()
 
-        task = self.hub.hass.async_create_background_task(run(), f"govee_h601e transition {self.address}")
-        self._fades.add(task)
-        task.add_done_callback(self._fades.discard)
-        await started
+        task = self.hub.hass.async_create_background_task(run(), f"govee_h601e light command {self.address}")
+        self._light_tasks.add(task)
+        task.add_done_callback(self._light_tasks.discard)
+        await answered
 
     async def refresh(self) -> LampState:
         """Read the lamp's power, brightness and mode, and update the light from them."""
@@ -541,17 +570,22 @@ class Lamp:
 
     async def _refresh(self, read: Callable[[Session], Awaitable[LampState]]) -> LampState:
         state = await self.call(read)
-        dimmed = self._actual
-        if dimmed is not None and not state.power and state.brightness == dimmed.look.brightness:
+        self._served = None
+        if self._waiting:
+            return state  # the light already shows where the waiting command takes the lamp
+        dimmed = self._actual.look.brightness
+        if not state.power and state.brightness == dimmed != look_of(self.light).brightness:
             # Off after a fade: the brightness it reports is where the fade ended, not the one to come back to.
+            self._actual = Actual(False, self._actual.look)
             self.set_light(replace(self.light, on=False))
         else:
-            self._actual = None
-            self.set_light(light_view_from(state, self.light, self.hub.scenes))
+            light = light_view_from(state, self.light, self.hub.scenes)
+            self._actual = Actual(light.on, look_of(light))
+            self.set_light(light)
         return state
 
     async def _poll(self, _now: Any = None) -> None:
-        if not self.available or self._closing or self.fading:
+        if not self.available or self._closing or self.busy:
             return
         try:
             await self._refresh(lambda session: self._yield_to_commands(_read_state(session)))
@@ -564,9 +598,10 @@ class Lamp:
 
     @property
     def dimmed(self) -> dict[str, int] | None:
-        if self._actual is None or self.light.on:
+        reported = self._actual.look.brightness
+        if self.light.on or reported == look_of(self.light).brightness:
             return None
-        return {"reported": self._actual.look.brightness.value, "brightness": self.light.brightness}
+        return {"reported": reported.value, "brightness": self.light.brightness}
 
     def restore_dimmed(self, reported: int, brightness: int) -> None:
         """Take up `dimmed` from before a restart, unless the lamp has been read and is no longer in that state."""
