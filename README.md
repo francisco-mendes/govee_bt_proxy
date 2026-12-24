@@ -157,7 +157,8 @@ entry is one lamp; the entry title is the advertised name.
 
 Each lamp has three entities:
 
-- `light`: on/off, brightness, RGB, color temperature 2700-6500 K, and an effect list of the library scenes.
+- `light`: on/off, brightness, RGB, color temperature 2700-6500 K, transitions, and an effect list of the library
+  scenes.
 - `select` Zone: `center`, `ring` or `both`. Sends the zone frame, which also turns the lamp on.
 - `select` Speed: `slow`, `medium` or `fast`.
 
@@ -171,6 +172,20 @@ Behavior the lamp does not report:
   while the select shows `center`.
 - The Speed select holds the speed an effect starts with when the scene supports speed. If the lamp is on and plays
   such a scene, changing the select also replays that scene at the new speed; otherwise nothing is sent.
+
+Transitions and command speed:
+
+- `transition` works on `light.turn_on` and `light.turn_off`, for brightness, RGB and color temperature. The lamp has no
+  known fade command, so Home Assistant sends the steps, at most 20 frames per second and lamp. Between a white and a
+  color, the white is approximated. A scene starts without a transition; only its brightness fades.
+- The service call returns when the fade starts, and the light shows the end state at once.
+- A new command cuts a running fade short and continues from where the lamp is. What the new command does not name still
+  goes to the value the fade was heading for.
+- After a fade to off, the lamp itself is left at 1 % brightness. Home Assistant restores the earlier brightness when it
+  turns the lamp on; turned on by the app or a remote, the lamp comes on at 1 %.
+- A fade from off may flash briefly at the old brightness, because the lamp is powered on before it is dimmed.
+- Color, temperature, brightness and power of one call are sent back to back and read back afterwards. A newer command
+  does not wait for that read-back or for a poll; a call overtaken this way succeeds without being confirmed.
 
 The state is polled every 30 s while connected. A request waits up to 8 s for the lamp's reply and a handshake step up
 to 15 s, because a reply through a WiFi proxy can be held up for several seconds; a read the lamp leaves unanswered is
@@ -216,7 +231,7 @@ without judgment.
         frames, session, arguments, client
           scenes, connector
             programs, pool
-              runner, commands
+              looks, runner, commands
                 console
                   cli, diag, server
 

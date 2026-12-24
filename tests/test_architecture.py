@@ -28,6 +28,7 @@ LAYER = {
     "connector": 3,
     "programs": 4,
     "pool": 4,
+    "looks": 5,
     "runner": 5,
     "commands": 5,
     "console": 6,
@@ -40,7 +41,7 @@ THIRD_PARTY_OWNERS = {"bleak": {"session", "connector"}, "Crypto": {"protocol"}}
 # Only these modules may import the protocol module. Programs use its typed Reply, never its bytes.
 PROTOCOL_IMPORTERS = {"frames", "scenes", "session", "programs"}
 # Only these modules may wait on time. Everything else is pure, or only reports.
-TIMING_OWNERS = {"session", "programs", "diag"}
+TIMING_OWNERS = {"session", "programs", "looks", "diag"}
 
 
 def _tree(module: str) -> ast.Module:

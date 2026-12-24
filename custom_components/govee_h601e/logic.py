@@ -6,10 +6,11 @@ chooses which scene a speed change replays, and says which zone a command leaves
 
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from .core.frames import ColorMode, ModeState, SceneMode
+from .core.looks import Look
 from .core.programs import LampState
 from .core.scenes import Scene
 from .core.values import KELVIN_MAX, KELVIN_MIN, Kelvin, Percent, Rgb, SceneCode, SpeedLevel, ZoneState
@@ -123,6 +124,30 @@ def percent_from_ha(brightness: int) -> Percent:
 
 def kelvin_from_ha(kelvin: int) -> Kelvin:
     return Kelvin(max(KELVIN_MIN, min(KELVIN_MAX, kelvin)))
+
+
+@dataclass(frozen=True)
+class Actual:
+    """What the lamp really does while that differs from the light shown: during a fade, after one was cut short, and
+    after a fade to off, which leaves the lamp dimmed."""
+
+    lit: bool
+    look: Look
+
+
+def look_of(light: LightView) -> Look:
+    mode = light.rgb if light.kelvin is None else kelvin_from_ha(light.kelvin)
+    return Look(percent_from_ha(light.brightness), None if light.effect is not None else mode)
+
+
+def light_showing(look: Look, previous: LightView) -> LightView:
+    """The light, on, with this look. An unknown mode keeps the previous kelvin and effect."""
+    light = replace(previous, on=True, brightness=ha_brightness(look.brightness))
+    if isinstance(look.mode, Kelvin):
+        return replace(light, kelvin=look.mode.value, effect=None)
+    if look.mode is not None:
+        return replace(light, rgb=look.mode, kelvin=None, effect=None)
+    return light
 
 
 # Zone rule, observed on hardware (PROTOCOL.md "Zones"): color and brightness leave the zones alone, a scene lights

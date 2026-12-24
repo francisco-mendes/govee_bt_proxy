@@ -26,6 +26,9 @@ Open items for govee-ble. Status as of the last session; everything not listed h
   only with active scanning); all four lamps connect and stay connected; light, zone select, speed select (replay
   of a playing scene) and reconnect after a drop behave as in README "Home Assistant". The lamp server here must be
   stopped while HA holds the lamps.
+- [ ] **Home Assistant transitions and fast commands: check on a lamp.** Tested against fake lamps only. To check: 20 ms
+  between the frames of one command, whether a dark lamp takes frames right after power on, smoothness of a fade at
+  20 frames per second (one lamp, then four through the proxy), and the flash when fading up from off.
 
 ## Decisions and housekeeping
 

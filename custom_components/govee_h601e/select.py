@@ -98,8 +98,14 @@ class SpeedSelect(LampEntity, SelectEntity, RestoreEntity):
     async def async_select_option(self, option: str) -> None:
         """Keep the new speed, and replay the playing scene at it when the lamp is on and the scene has speed."""
         level = SPEED_OPTIONS[option]
-        state = await self._lamp.refresh()
-        scene = speed_replay_scene(state, self._lamp.hub.scenes)
+        lamp = self._lamp
+        if lamp.fading:  # a read would wait the fade out; the light knows what plays
+            effect = lamp.light.effect if lamp.light.on else None
+            scene = None if effect is None else lamp.hub.scenes.by_name[effect]
+            if scene is not None and not scene.speed_usable:
+                scene = None
+        else:
+            scene = speed_replay_scene(await lamp.refresh(), lamp.hub.scenes)
         if scene is not None:
             await self._lamp.send(scene_program(scene, level), "scene")
         self._lamp.set_speed(level)

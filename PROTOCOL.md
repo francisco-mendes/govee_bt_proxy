@@ -302,6 +302,9 @@ Round T shows the zone states for a person to compare.
 | Zone: baseline to flags (no pause) | 0 s | the intermediate "both" state remains; see "Zones" |
 | Heartbeat: read `36` after 4 s without a write (`heartbeat_interval`) | 4 s | **unverified**; the lamp's idle timeout is not measured |
 | Animation frame gap, loop gap (`ANIM_FRAME_GAP`, `ANIM_LOOP_GAP`) | 0.035 s, 0.02 s | **unverified** |
+| Home Assistant light command: between frames (`WRITE_GAP`) | 0.02 s | **unverified** on a lamp for mixed commands; the app's own gap, see "Research notes" |
+| Home Assistant light command to a dark lamp: frames sent again after `FRAME_GAP` | 0.15 s | **unverified** as necessary |
+| Fade: after each frame (`FADE_GAP`) | 0.05 s | **unverified** |
 | Request timeout (`request_timeout`) | 2 s | **unverified** |
 
 ## Confirmation
@@ -396,7 +399,7 @@ checks this from the syntax trees, along with the confinement of third-party imp
 | 2 | `frames`, `session`, `arguments`, `client` | typed commands to frames and reply readers; correlation, handshake and heartbeat on a connected transport; argparse types; the CLI's side of the server socket |
 | 3 | `scenes`, `connector` | library model and loading; connect, disconnect, the connect lock and discovery |
 | 4 | `programs`, `pool` | command sequences, read-back and pacing; lamp sessions that stay open between commands |
-| 5 | `runner`, `commands` | one program on several lamps; one result per lamp; the failure text; the argument parser and the command it builds |
+| 5 | `looks`, `runner`, `commands` | brightness and color as one look, and fades between looks; one program on several lamps; one result per lamp; the failure text; the argument parser and the command it builds |
 | 6 | `console` | per-lamp output, logging and discovery naming |
 | 7 | `cli`, `diag`, `server` | the control CLI; hardware diagnostics; the lamp server |
 

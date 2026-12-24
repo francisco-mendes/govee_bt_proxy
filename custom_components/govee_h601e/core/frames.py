@@ -128,7 +128,7 @@ def rounded_kelvin(kelvin: Kelvin) -> Kelvin:
     return Kelvin(round(kelvin.value / KELVIN_STEP) * KELVIN_STEP)
 
 
-def _warm_rgb(kelvin: Kelvin) -> Rgb:
+def warm_rgb(kelvin: Kelvin) -> Rgb:
     """Approximate color of a white temperature. The lamp's own table is not known."""
     saturation = max(0.0, (KELVIN_MAX - kelvin.value) / KELVIN_MAX * _WARM_SATURATION_SPAN)
     return Rgb.from_hsv(_WARM_HUE, saturation, 1)
@@ -143,7 +143,7 @@ def temperature(kelvin: Kelvin, segments: Segments = Segments.ALL) -> bytes:
         bytes((SubMode.COLOR, COLOR_TYPE))
         + WHITE.to_bytes()
         + rounded_kelvin(kelvin).value.to_bytes(2, "big")
-        + _warm_rgb(kelvin).to_bytes()
+        + warm_rgb(kelvin).to_bytes()
         + mask
     )
     return frame(ProType.WRITE, Command.MODE, payload)

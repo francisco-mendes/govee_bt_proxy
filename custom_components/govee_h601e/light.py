@@ -8,6 +8,7 @@ from homeassistant.components.light import (
     ATTR_COLOR_TEMP_KELVIN,
     ATTR_EFFECT,
     ATTR_RGB_COLOR,
+    ATTR_TRANSITION,
     ColorMode,
     LightEntity,
     LightEntityFeature,
@@ -16,24 +17,25 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoredExtraData, RestoreEntity
 
-from .core.frames import rounded_kelvin
-from .core.programs import brightness_program, color_program, power_program, scene_program, temperature_program
+from .core.looks import Mode
+from .core.programs import scene_program
 from .core.scenes import Scene
 from .core.values import KELVIN_MAX, KELVIN_MIN, Rgb
 from .entity import LampEntity
 from .lamp import Lamp
-from .logic import ha_brightness, percent_from_ha, kelvin_from_ha, scene_speed
+from .logic import kelvin_from_ha, percent_from_ha, scene_speed
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     async_add_entities([GoveeLight(entry.runtime_data)])
 
 
-class GoveeLight(LampEntity, LightEntity):
+class GoveeLight(LampEntity, LightEntity, RestoreEntity):
     _attr_name = None
     _attr_supported_color_modes = {ColorMode.COLOR_TEMP, ColorMode.RGB}
-    _attr_supported_features = LightEntityFeature.EFFECT
+    _attr_supported_features = LightEntityFeature.EFFECT | LightEntityFeature.TRANSITION
     _attr_min_color_temp_kelvin = KELVIN_MIN
     _attr_max_color_temp_kelvin = KELVIN_MAX
 
@@ -66,35 +68,40 @@ class GoveeLight(LampEntity, LightEntity):
     def effect(self) -> str | None:
         return self._lamp.light.effect
 
+    @property
+    def extra_restore_state_data(self) -> ExtraStoredData | None:
+        return RestoredExtraData({"dimmed": self._lamp.dimmed})
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_extra_data()
+        dimmed = None if last is None else last.as_dict().get("dimmed")
+        if dimmed is not None:
+            self._lamp.restore_dimmed(**dimmed)
+
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Check the effect, power on, apply the requested mode, then brightness. Each step updates the light on
-        success, and an unknown effect is refused before the lamp is touched."""
+        """Send everything the call names at once. An effect is played first, and an unknown one is refused before the
+        lamp is touched."""
         lamp = self._lamp
-        effect: str | None = kwargs.get(ATTR_EFFECT)
-        scene = None if effect is None else _scene_named(lamp, effect)
-        await lamp.send(power_program(True))
-        lamp.set_light(replace(lamp.light, on=True))
+        level: int | None = kwargs.get(ATTR_BRIGHTNESS)
+        brightness = None if level is None else percent_from_ha(level)
+        transition: float = kwargs.get(ATTR_TRANSITION, 0)
+        mode: Mode | None = None
 
-        if scene is not None:
+        if (effect := kwargs.get(ATTR_EFFECT)) is not None:
+            scene = _scene_named(lamp, effect)
             await lamp.send(scene_program(scene, scene_speed(scene, lamp.speed)), "scene")
-            lamp.set_light(replace(lamp.light, effect=effect, kelvin=None))
+            lamp.set_light(replace(lamp.light, on=True, effect=effect, kelvin=None))
+            if brightness is None:
+                return
         elif (rgb := kwargs.get(ATTR_RGB_COLOR)) is not None:
-            color = Rgb(*rgb)
-            await lamp.send(color_program(color), "color")
-            lamp.set_light(replace(lamp.light, rgb=color, kelvin=None, effect=None))
+            mode = Rgb(*rgb)
         elif (kelvin := kwargs.get(ATTR_COLOR_TEMP_KELVIN)) is not None:
-            value = rounded_kelvin(kelvin_from_ha(kelvin))
-            await lamp.send(temperature_program(value), "temperature")
-            lamp.set_light(replace(lamp.light, kelvin=value.value, effect=None))
+            mode = kelvin_from_ha(kelvin)
+        await lamp.turn_on(brightness=brightness, mode=mode, transition=transition)
 
-        if (brightness := kwargs.get(ATTR_BRIGHTNESS)) is not None:
-            percent = percent_from_ha(brightness)
-            await lamp.send(brightness_program(percent), "brightness")
-            lamp.set_light(replace(lamp.light, brightness=ha_brightness(percent)))
-
-    async def async_turn_off(self, **_kwargs: Any) -> None:
-        await self._lamp.send(power_program(False))
-        self._lamp.set_light(replace(self._lamp.light, on=False))
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._lamp.turn_off(transition=kwargs.get(ATTR_TRANSITION, 0))
 
 
 def _scene_named(lamp: Lamp, effect: str) -> Scene:
