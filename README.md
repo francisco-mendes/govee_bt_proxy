@@ -7,8 +7,8 @@ Requires Python 3.14 (the only version tested), and `bleak` and `pycryptodome` (
 
 Development happens in a VM without a Bluetooth adapter, where only the offline tests run. Anything that connects to a
 lamp needs an adapter and a running BlueZ. Python and uv come from the dev shell in `flake.nix`, which direnv loads on
-entering this directory (`direnv allow` once), or `nix develop` by hand. In it, `mise run bootstrap` creates the `.venv`
-with `uv sync` against `uv.lock`, and `mise run test` runs the offline suite. Run from this directory:
+entering this directory (`direnv allow` once). Loading it also creates the `.venv` with `uv sync` against `uv.lock`,
+and `dev test` runs the offline suite. Run from this directory:
 
     .venv/bin/python -m govee_h601e TARGETS COMMAND [ARGS ...]
 
