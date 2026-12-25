@@ -1,6 +1,6 @@
 [project]
 name = "govee-h601e"
-version = "1.0.0"
+version = "1.0.1"
 description = "Home Assistant integration for Govee H601E ceiling lights over Bluetooth LE"
 readme = "README.md"
 license = "EUPL-1.2 AND MIT"
