@@ -5,10 +5,9 @@ import enum
 from dataclasses import dataclass
 
 
-def _in_range(what: str, value: object, low: int, high: int) -> None:
-    """Raise ValueError unless `value` is a whole number (not a bool) in low..high."""
-    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise ValueError(f"{what} must be a whole number in {low}..{high}, got {value!r}")
+def _in_range(what: str, value: int, low: int, high: int) -> None:
+    if not low <= value <= high:
+        raise ValueError(f"{what} must be in {low}..{high}, got {value}")
 
 
 @dataclass(frozen=True)

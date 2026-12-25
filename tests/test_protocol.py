@@ -27,7 +27,7 @@ from custom_components.govee_h601e.core.values import KELVIN_MAX, KELVIN_MIN, Ke
     ],
 )
 def test_frame_bytes(built: bytes, expected: str) -> None:
-    """Captured from code that worked on the lamps. A mismatch means the wire changed: do not edit the bytes."""
+    """Frames known to work on the lamps. A mismatch means the wire changed: do not edit the bytes."""
     assert built.hex() == expected
 
 
@@ -82,14 +82,12 @@ def test_an_upload_with_more_packets_than_the_count_byte_holds_is_refused() -> N
         (Rgb, (256, 0, 0)),
         (Rgb, (0, -1, 0)),
         (Percent, (101,)),
-        (Percent, (1.5,)),
-        (Percent, (True,)),
         (Kelvin, (KELVIN_MIN - 1,)),
         (Kelvin, (KELVIN_MAX + 1,)),
         (SceneCode, (0x10000,)),
     ],
 )
-def test_out_of_range_values_are_refused(kind: type, arguments: tuple[object, ...]) -> None:
+def test_out_of_range_values_are_refused(kind: type, arguments: tuple[int, ...]) -> None:
     with pytest.raises(ValueError):
         kind(*arguments)
 

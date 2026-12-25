@@ -24,7 +24,7 @@ def test_the_frames_of_a_scene() -> None:
 
 
 def test_the_frames_of_every_scene_at_every_speed() -> None:
-    """The digest was taken from code that worked on the lamps. It may change only when scenes.json does."""
+    """The digest covers frames known to work on the lamps. It may change only when scenes.json does."""
     digest = hashlib.sha256()
     for scene in LIBRARY:
         for level in SpeedLevel:

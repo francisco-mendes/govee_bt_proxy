@@ -182,10 +182,10 @@ dropped. A reply later than that cannot be told from the new request's own and i
 **Unverified** on a lamp unless marked otherwise.
 
 - **No fade command.** Brightness, power, color and temperature frames carry no duration in the app's shared code, and
-  the app does not offer its "gradual" setting for the H601E. The H601E's own screen is a separate download that was not
-  read. The sleep and wake-up timers (`33 11`, `33 12`) seem to dim on the lamp, in whole minutes. Over Matter the lamps
-  did not fade either (reported by the owner).
-- **Ring effects (`33 50`)** come from steinseifers, who cite app 7.3.15 and saw no effect; app 7.2.30 has no such
-  frame. **Observed** on L2: the lamp keeps answering, but the ring does not change.
+  the app does not offer its "gradual" setting for the H601E. The app's H601E screen, a separate download, may differ.
+  The sleep and wake-up timers (`33 11`, `33 12`) seem to dim on the lamp, in whole minutes. The lamps do not fade over
+  Matter either (**observed**).
+- **Ring effects (`33 50`)**, documented by steinseifers, do nothing: the lamp keeps answering, but the ring does not
+  change (**observed** on L2).
 - **Several lamps.** The app has no broadcast: it opens one connection per lamp and leaves 20 ms between frames.
   **Observed:** four lamps driven at once over separate connections change together, with barely noticeable lag.

@@ -230,7 +230,7 @@ class Lamp:
         )
 
         self._client = client
-        # Home Assistant puts its own client in place of bleak's; bleak's, and that of older versions, has no such method.
+        # Home Assistant puts its own client in place of bleak's. Only that one has this method.
         self._set_link_params = getattr(client, "set_connection_params", None)
         self._unanswered = 0
         return client

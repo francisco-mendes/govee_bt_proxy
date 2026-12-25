@@ -5,8 +5,8 @@ connect through a Bluetooth adapter of the Home Assistant machine or through ESP
 
 **This project is vibecoded:** AI agents wrote the code, tests and docs, directed by a human who tests on real lamps.
 
-1.0.0 works on four real lamps through ESPHome proxies. The Zone and Speed selects, effects, and reconnecting after a
-dropped connection have no recorded test on real lamps of their own.
+It runs on four real lamps through ESPHome proxies. Not yet tried on them from Home Assistant: the Zone and Speed
+selects, effects, and reconnecting after a dropped connection.
 
 ## Installation
 
@@ -75,10 +75,9 @@ For more detail, enable debug logging on the integration's page.
 
 ## License
 
-Copyright (c) 2026 Francisco Mendes. Licensed under the EUPL, version 1.2, see [LICENSE](LICENSE). Version 1.0.0-r1 was
-released under the MIT license.
+Copyright (c) 2026 Francisco Mendes. Licensed under the EUPL, version 1.2, see [LICENSE](LICENSE).
 
-- The multi-packet upload is ported from `Beshelmek/govee_ble_lights` and stays under
+- The multi-packet upload is ported from `Beshelmek/govee_ble_lights`, under
   [its MIT license](custom_components/govee_h601e/LICENSE.MIT).
 - The scene data in `custom_components/govee_h601e/core/data/scenes.json` is not covered: it is Govee's, and no terms
   for its reuse were found.

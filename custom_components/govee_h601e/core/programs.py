@@ -34,8 +34,7 @@ from .values import Kelvin, Percent, SpeedLevel, ZoneState
 
 Program = Callable[[Session], Awaitable[None]]
 
-# Pacing of the scene upload, as it was observed working on the lamps. Other pauses were not tried: do not
-# change these without a hardware check.
+# Pacing of the scene upload. Verified on lamps only as this sequence: do not change it without a hardware check.
 POWER_SETTLE = 0.3  # after power on, before the zone baseline
 BASELINE_SETTLE = 0.3  # after the zone baseline, before the first upload packet
 UPLOAD_GAP = 0.05  # after each upload packet
