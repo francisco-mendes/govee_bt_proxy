@@ -71,7 +71,7 @@ For more detail, enable debug logging on the integration's page.
 ## Development
 
 `uv sync` creates the environment in `.venv`, and `uv run pytest` runs the tests against simulated lamps.
-[PROTOCOL.md](PROTOCOL.md) describes the Bluetooth protocol, [todo.md](todo.md) lists the open items.
+[PROTOCOL.md](PROTOCOL.md) describes the Bluetooth protocol.
 
 ## License
 
