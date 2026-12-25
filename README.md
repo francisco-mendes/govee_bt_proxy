@@ -5,7 +5,7 @@ connect through a Bluetooth adapter of the Home Assistant machine or through ESP
 
 **This project is vibecoded:** AI agents wrote the code, tests and docs, directed by a human who tests on real lamps.
 
-1.0.0-r1 works on four real lamps through ESPHome proxies. The Zone and Speed selects, effects, and reconnecting after a
+1.0.0 works on four real lamps through ESPHome proxies. The Zone and Speed selects, effects, and reconnecting after a
 dropped connection have no recorded test on real lamps of their own.
 
 ## Installation
