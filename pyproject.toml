@@ -3,8 +3,8 @@ name = "govee-h601e"
 version = "1.0.0-r1"
 description = "Home Assistant integration for Govee H601E ceiling lights over Bluetooth LE"
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "EUPL-1.2 AND MIT"
+license-files = ["LICENSE", "custom_components/govee_h601e/LICENSE.MIT"]
 requires-python = ">=3.14.2"
 
 [dependency-groups]

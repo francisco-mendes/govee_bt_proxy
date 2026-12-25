@@ -75,5 +75,10 @@ For more detail, enable debug logging on the integration's page.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). It does not cover the scene data in
-`custom_components/govee_h601e/core/data/scenes.json`: that is Govee's, and no terms for its reuse were found.
+Copyright (c) 2026 Francisco Mendes. Licensed under the EUPL, version 1.2, see [LICENSE](LICENSE). Version 1.0.0-r1 was
+released under the MIT license.
+
+- The multi-packet upload is ported from `Beshelmek/govee_ble_lights` and stays under
+  [its MIT license](custom_components/govee_h601e/LICENSE.MIT).
+- The scene data in `custom_components/govee_h601e/core/data/scenes.json` is not covered: it is Govee's, and no terms
+  for its reuse were found.
