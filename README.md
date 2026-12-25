@@ -283,3 +283,8 @@ uses (`probatio`, `bluetooth.async_register_advertisement_callback`).
 
 `pyproject.toml` declares the package, its dependencies and the console scripts `govee-h601e` (`govee_h601e.cli:main`)
 and `govee-h601e-server` (`govee_h601e.server:main`).
+
+## License
+
+MIT, see `LICENSE`. This does not cover the scene library, `custom_components/govee_h601e/core/data/scenes.json`: it is
+Govee's data, and no terms for its reuse were found.

@@ -21,8 +21,8 @@ Open items for govee-ble. PROTOCOL.md marks what else is unverified.
 
 ## Features
 
-- [ ] **Home Assistant: check the rest on the lamps.** Seen working on four lamps through ESPHome proxies (version
-  `1ca4811`): connecting, on and off, brightness, dimming with a held button, and fades, with no flash when fading up
+- [ ] **Home Assistant: check the rest on the lamps.** Seen working on four lamps through ESPHome proxies (the
+  version before 1.0.0-r1): connecting, on and off, brightness, dimming with a held button, and fades, with no flash when fading up
   from off. To check: Zone and Speed selects, effects, and the reconnect after a drop.
 - [ ] **Home Assistant: the command path of 1.0.0-r1.** Rewritten after that test and run against fake lamps only. Repeat
   the held button and the fades, and turn a lamp off while a scene starts.
@@ -30,7 +30,7 @@ Open items for govee-ble. PROTOCOL.md marks what else is unverified.
 ## Decisions and housekeeping
 
 - [ ] Redistribution rights of `govee_h601e/data/scenes.json` (Govee's scene data) are unknown; no Govee terms found.
-- [ ] The repository has no license, and the integration has no brand icon (HACS's validation asks for both).
+- [ ] The integration has no brand icon (HACS's validation asks for one).
 
 ## Known limits (accepted, documented in PROTOCOL.md or README.md)
 

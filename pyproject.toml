@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "govee-h601e"
 version = "1.0.0-r1"
 description = "Local Bluetooth LE control of Govee H601E ceiling lights"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 # Only Python 3.14 is tested (the project's virtualenv). Older versions are not claimed.
 requires-python = ">=3.14"
 dependencies = [
