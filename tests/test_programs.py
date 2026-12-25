@@ -13,7 +13,7 @@ import support  # noqa: F401
 from support import SCENE_AT_START, FakeLamp, fast_session, fast_timing
 from govee_h601e import frames, programs
 from govee_h601e.errors import NoReplyError, NotConfirmedError, ReplyError, SceneError
-from govee_h601e.frames import ColorMode, Command, RingEffect, SceneMode, SubMode, power, read
+from govee_h601e.frames import ColorMode, Command, SceneMode, SubMode, power, read
 from govee_h601e.programs import (
     BASELINE_SETTLE,
     POWER_SETTLE,
@@ -27,7 +27,7 @@ from govee_h601e.programs import (
     ring_temperature_then_center_color_program,
 )
 from govee_h601e.scenes import bundled_library, find, scene_frames
-from govee_h601e.values import Kelvin, Percent, Rgb, SceneCode, Seconds, Segments, SpeedByte, SpeedLevel, ZoneState
+from govee_h601e.values import Kelvin, Percent, Rgb, SceneCode, Seconds, Segments, SpeedLevel, ZoneState
 
 TOLERANCE = 0.02
 OFF = ZoneState(center=False, ring=False)
@@ -229,25 +229,6 @@ class ConfirmationRules(unittest.IsolatedAsyncioTestCase):
         await _run(programs.power_program(True), lamp)
         self.assertGreaterEqual(loop.time() - started, 0.25, "the program waited for the read's answer")
 
-    async def test_ring_effects_are_confirmed_only_as_answered(self) -> None:
-        lamp = FakeLamp()
-        await _run(programs.solid_program(Rgb(1, 2, 3)), lamp)
-        await _run(programs.ring_effect_program(RingEffect.CHASE, Rgb(1, 2, 3), SpeedByte(7)), lamp)
-        self.assertEqual(
-            lamp.frames,
-            [
-                frames.solid(Rgb(1, 2, 3)),
-                POWER_READ,
-                frames.ring_effect(RingEffect.CHASE, Rgb(1, 2, 3), SpeedByte(7)),
-                POWER_READ,
-            ],
-        )
-
-    async def test_pinned_limit_a_dropped_ring_effect_still_passes(self) -> None:
-        # No reading shows the effect. The program passes; the effect is checked by eye.
-        lamp = FakeLamp(ignore_commands={Command.DIY})
-        await _run(programs.solid_program(Rgb(1, 2, 3)), lamp)
-
     async def test_animation_whose_frames_are_dropped_is_not_confirmed(self) -> None:
         # The mode frames are dropped: neither applied nor echoed. Other echoes arriving late cannot confirm them,
         # so the color-mode read still reports scene mode.
@@ -270,8 +251,6 @@ class ConfirmationRules(unittest.IsolatedAsyncioTestCase):
             "brightness": programs.brightness_program(Percent(5)),
             "temperature": programs.temperature_program(Kelvin(4000)),
             "color": programs.color_program(Rgb(1, 2, 3), Segments.RING),
-            "solid": programs.solid_program(Rgb(1, 2, 3)),
-            "ring effect": programs.ring_effect_program(RingEffect.BREATHE, Rgb(1, 2, 3), SpeedByte(1)),
             "zone": programs.zone_program(CENTER_ONLY),
             "zone off": programs.zone_program(OFF),
             "scene": programs.scene_program(_scene("Wave"), SpeedLevel.FAST),

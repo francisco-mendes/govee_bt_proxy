@@ -7,7 +7,7 @@ import time
 import unittest
 
 import support  # noqa: F401
-from support import SESSION_KEY, FakeCharacteristic, FakeLamp, FakeService, fast_session, fast_timing
+from support import SESSION_KEY, FakeLamp, fast_session, fast_timing
 from govee_h601e.errors import HandshakeError, NoReplyError
 from govee_h601e.frames import Command, brightness, heartbeat, power, power_state, read
 from govee_h601e.protocol import ProType, decrypt, encrypt, frame
@@ -284,17 +284,6 @@ class Pacing(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(lamp.writes), 3)
 
 
-class GattInventory(unittest.IsolatedAsyncioTestCase):
-    async def test_services_are_snapshotted_into_plain_values(self) -> None:
-        lamp = FakeLamp(
-            services=[FakeService("svc-1", [FakeCharacteristic("char-a", ["write", "notify"])])],
-        )
-        async with fast_session(lamp) as session:
-            (service,) = session.gatt_services()
-        self.assertEqual(service.uuid, "svc-1")
-        self.assertEqual(service.characteristics[0].properties, ("write", "notify"))
-
-
 class _HungWriteLamp(FakeLamp):
     """A write that never completes, as a proxy that stops answering mid-write does, once `hang_writes` is set."""
 
@@ -349,6 +338,41 @@ class LinkFailures(unittest.IsolatedAsyncioTestCase):
             lamp.answer_reads = True
             reply = await second
             self.assertEqual(reply.payload[0], 0)
+
+    async def test_a_link_lost_during_the_handshake_fails_the_open_at_once(self) -> None:
+        hung = _HungWriteLamp()
+        hung.hang_writes = True
+        for lamp in (FakeLamp(answer_hs1=False), FakeLamp(answer_hs2=False), hung):
+            with self.subTest(lamp=lamp):
+                session = fast_session(lamp, timing=fast_timing(handshake_timeout=5.0))
+                opening = asyncio.create_task(session.open())
+                await asyncio.sleep(0.01)
+                lost = ConnectionError("the link dropped")
+                session.fail_link(lost)
+                with self.assertRaises(ConnectionError) as raised:
+                    await asyncio.wait_for(opening, 1)
+                self.assertIs(raised.exception, lost)
+
+    async def test_a_failed_command_write_marks_the_link_down(self) -> None:
+        lamp = _CountingLamp()
+        session = fast_session(lamp)
+        await session.open()
+        lamp.fail_writes = True
+        with self.assertRaises(OSError) as raised:
+            await session.send(power(True))
+        self.assertIs(session.link_failure, raised.exception)
+        await session.close()
+        self.assertEqual(lamp.stop_notify_calls, 0)
+
+    async def test_a_failed_heartbeat_is_one_warning_line_and_its_traceback_is_debug(self) -> None:
+        lamp = FakeLamp()
+        async with fast_session(lamp, timing=fast_timing(heartbeat_interval=0.02)):
+            lamp.fail_writes = True
+            with self.assertLogs("govee_h601e.session", logging.DEBUG) as logs:
+                await asyncio.sleep(0.06)
+        (warning,) = [record for record in logs.records if record.levelno == logging.WARNING]
+        self.assertIsNone(warning.exc_info)
+        self.assertTrue(any(record.levelno == logging.DEBUG and record.exc_info for record in logs.records))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,7 @@
-"""The HA-free decision logic: scene index, speed replay, brightness and kelvin mapping, zone rule."""
+"""The HA-free decision logic: scene index, brightness and kelvin mapping, zone rule."""
 
 from dataclasses import replace
 
-from custom_components.govee_h601e.core.frames import ColorMode, SceneMode
 from custom_components.govee_h601e.core.programs import LampState
 from custom_components.govee_h601e.core.scenes import bundled_library
 from custom_components.govee_h601e.core.values import Kelvin, Percent, Rgb, ZoneState
@@ -13,7 +12,6 @@ from custom_components.govee_h601e.logic import (
     kelvin_from_ha,
     light_view_from,
     percent_from_ha,
-    speed_replay_scene,
     zone_after,
 )
 
@@ -34,14 +32,13 @@ def test_brightness_maps_to_percent_and_a_nonzero_level_stays_nonzero() -> None:
     assert percent_from_ha(128).value == 50
 
 
-def test_every_library_scene_with_a_sender_is_an_effect() -> None:
-    senders = [scene for scene in LIBRARY if scene.has_sender]
-    assert len(INDEX.by_name) == len(senders)
-    assert set(INDEX.by_name.values()) == set(senders)
+def test_every_library_scene_is_an_effect() -> None:
+    assert len(INDEX.by_name) == len(LIBRARY)
+    assert set(INDEX.by_name.values()) == set(LIBRARY)
 
 
 def test_duplicate_labels_are_disambiguated_with_category_and_code() -> None:
-    first, second = [scene for scene in LIBRARY if scene.has_sender][:2]
+    first, second = LIBRARY[:2]
     twin_a = replace(first, label="Same")
     twin_b = replace(second, label="Same")
     index = build_scene_index([twin_a, twin_b])
@@ -51,20 +48,10 @@ def test_duplicate_labels_are_disambiguated_with_category_and_code() -> None:
 
 
 def test_effect_names_collapse_whitespace() -> None:
-    scene = next(scene for scene in LIBRARY if scene.has_sender)
+    scene = LIBRARY[0]
     index = build_scene_index([replace(scene, label="Milky\xa0Way  Two")])
     assert list(index.by_name) == ["Milky Way Two"]
     assert "Milky Way" in INDEX.by_name
-
-
-def test_speed_change_replays_only_a_scene_with_speed_playing_on_a_lit_lamp() -> None:
-    speed_scene = next(scene for scene in LIBRARY if scene.has_sender and scene.speed_usable)
-    playing = LampState(power=True, brightness=Percent(50), mode=SceneMode(speed_scene.code))
-    assert speed_replay_scene(playing, INDEX) == speed_scene
-    assert speed_replay_scene(replace(playing, power=False), INDEX) is None
-    assert speed_replay_scene(replace(playing, mode=None), INDEX) is None
-    assert speed_replay_scene(replace(playing, mode=ColorMode(kelvin=None)), INDEX) is None
-    assert speed_replay_scene(replace(playing, mode=ColorMode(kelvin=Kelvin(4000))), INDEX) is None
 
 
 def test_zone_rule_for_whole_lamp_commands() -> None:
@@ -74,9 +61,6 @@ def test_zone_rule_for_whole_lamp_commands() -> None:
     assert zone_after("temperature", ZoneState(center=True, ring=True)) == ZoneState(center=True, ring=True)
     assert zone_after("temperature", before) == before
     assert zone_after("temperature", None) is None
-    assert zone_after("color", before) == before
-    assert zone_after("brightness", before) == before
-    assert zone_after("color", None) is None
 
 
 def test_a_missing_mode_reply_keeps_the_previous_kelvin_and_effect() -> None:

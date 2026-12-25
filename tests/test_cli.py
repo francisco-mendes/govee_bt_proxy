@@ -5,6 +5,7 @@ import contextlib
 import io
 import logging
 import shlex
+import signal
 import unittest
 from unittest import mock
 
@@ -13,15 +14,24 @@ from support import ADDRESSES, L1, L2, TABLE, FakeLamp, connector_for, readme_la
 from govee_h601e import cli, console
 from govee_h601e.config import Light, LampTable, ScanAll, parse_lamp_table
 from govee_h601e.errors import ConfigError, SceneError
-from govee_h601e.frames import Command, RingEffect, ZoneFlags, power, read, zone_baseline, zone_flags_frame
+from govee_h601e.frames import Command, ZoneFlags, power, read, zone_baseline, zone_flags_frame
 from govee_h601e import frames
 from govee_h601e.scenes import bundled_library, find, scene_frames
-from govee_h601e.values import DEFAULT_SPEED_BYTE, Kelvin, Percent, Rgb, Segments, SpeedByte, SpeedLevel, ZoneState
+from govee_h601e.values import Kelvin, Percent, Rgb, Segments, SpeedLevel, ZoneState
 
 PACKAGE_LOGGER = logging.getLogger("govee_h601e")
 L3 = TABLE.lights[2]
 MODE_READ = read(Command.MODE)
 POWER_READ = read(Command.POWER)
+
+
+class InterruptingLamp(FakeLamp):
+    """Raises SIGINT in this process, as Ctrl-C does, when the first command frame arrives."""
+
+    async def write_gatt_char(self, char_specifier: str, data: bytes, response: bool = False) -> None:
+        await super().write_gatt_char(char_specifier, data, response)
+        if len(self.writes) == 1:
+            signal.raise_signal(signal.SIGINT)
 
 
 def parse(*argv: str) -> argparse.Namespace:
@@ -74,19 +84,6 @@ class EveryCommandAgainstFakeLamp(unittest.TestCase):
 
     def test_zone_both_off_is_power_off(self) -> None:
         self.check(["zone", "0", "0"], [power(False)], POWER_READ)
-
-    def test_fx_solid_and_ring_effects(self) -> None:
-        self.check(["fx", "solid", "1", "2", "3"], [frames.solid(Rgb(1, 2, 3))], POWER_READ)
-        self.check(
-            ["fx", "breathe", "255", "0", "0", "--speed", "9"],
-            [frames.ring_effect(RingEffect.BREATHE, Rgb(255, 0, 0), SpeedByte(9))],
-            POWER_READ,
-        )
-        self.check(
-            ["fx", "gradient", "1", "2", "3"],
-            [frames.ring_effect(RingEffect.GRADIENT, Rgb(1, 2, 3), DEFAULT_SPEED_BYTE)],
-            POWER_READ,
-        )
 
     def test_scenes_send_their_upload_and_select(self) -> None:
         sent = scene_frames(find(bundled_library(), "Cherry blossoms"), SpeedLevel.MEDIUM)
@@ -177,6 +174,12 @@ class ReportingAndFailures(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out.getvalue().strip(), "FAIL: bad lamp file")
 
+    def test_ctrl_c_ends_a_running_command_with_exit_code_130_and_frees_the_lamp(self) -> None:
+        lamp = InterruptingLamp()
+        code, out = run_cli(["L1", "anim", "breathe", "255", "0", "0", "60", "2"], {L1.address: lamp})
+        self.assertEqual((code, out), (130, ""))
+        self.assertEqual(lamp.disconnects, 1)
+
 
 class Verbose(unittest.TestCase):
     def setUp(self) -> None:
@@ -220,10 +223,6 @@ class ParsingAndUsage(unittest.TestCase):
         with self.assertRaisesRegex(SceneError, "does not support speed"):
             args.make(args)
 
-    def test_fx_solid_rejects_speed(self) -> None:
-        with self.assertRaises(SystemExit):
-            parse("L1", "fx", "solid", "1", "2", "3", "--speed", "5")
-
     def test_anim_rainbow_takes_no_color(self) -> None:
         args = parse("L1", "anim", "rainbow", "5", "2")
         self.assertEqual((args.secs.value, args.period.value), (5, 2))
@@ -232,9 +231,6 @@ class ParsingAndUsage(unittest.TestCase):
 
     def test_invalid_commands_are_usage_errors(self) -> None:
         bad = [
-            ("L1", "fx", "breathe", "255", "0"),
-            ("L1", "fx", "breathe", "255", "0", "0", "--speed", "300"),
-            ("L1", "fx", "wobble", "1", "2", "3"),
             ("L1", "scene", "Wave", "--speed", "5"),
             ("L1", "color", "300", "0", "0"),
             ("L1", "color", "1", "2"),
@@ -267,7 +263,7 @@ class ParsingAndUsage(unittest.TestCase):
         self.assertEqual(ZoneState(center=args.center, ring=args.ring), ZoneState(center=True, ring=False))
 
     def test_help_for_main_and_every_subcommand_exits_cleanly(self) -> None:
-        commands = ["", "on", "off", "bright", "temp", "color", "ring", "center", "zone", "fx", "scene", "anim"]
+        commands = ["", "on", "off", "bright", "temp", "color", "ring", "center", "zone", "scene", "anim"]
         for command in commands:
             argv = [command, "--help"] if command else ["--help"]
             with self.subTest(command=command), contextlib.redirect_stdout(io.StringIO()):

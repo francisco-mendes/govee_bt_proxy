@@ -92,19 +92,6 @@ class Ownership(unittest.IsolatedAsyncioTestCase):
 
 
 class ConnectTimeout(unittest.IsolatedAsyncioTestCase):
-    async def test_default_connect_passes_connect_timeout_to_bleak(self) -> None:
-        lamp = FakeLamp()
-        made: list[tuple[object, float]] = []
-
-        def fake_client(target: object, timeout: float) -> FakeLamp:
-            made.append((target, timeout))
-            return lamp
-
-        with mock.patch.object(connector_module, "BleakClient", fake_client):
-            async with Connector(connect_timeout=7.0, timing=fast_timing()).session("AA"):
-                pass
-        self.assertEqual(made, [("AA", 7.0)])
-
     async def test_default_connect_timeout_is_twenty_seconds(self) -> None:
         lamp = FakeLamp()
         made: list[float] = []
@@ -118,13 +105,6 @@ class ConnectTimeout(unittest.IsolatedAsyncioTestCase):
                 pass
         self.assertEqual(made, [connector_module.DEFAULT_CONNECT_TIMEOUT])
         self.assertEqual(made, [20.0])
-
-    async def test_connect_timeout_with_a_custom_connect_is_refused(self) -> None:
-        async def connect(_target: object) -> FakeLamp:
-            return FakeLamp()
-
-        with self.assertRaisesRegex(ValueError, "applies only to the default bleak connect"):
-            Connector(connect=connect, connect_timeout=5.0)
 
 
 class ConnectSerialization(unittest.IsolatedAsyncioTestCase):

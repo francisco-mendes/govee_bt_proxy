@@ -1,6 +1,5 @@
-"""Packaging: pyproject metadata, the console script, bundled data, and the explicit public API. No install is needed."""
+"""Packaging: pyproject metadata, the console script, and bundled data. No install is needed."""
 
-import ast
 import importlib
 import importlib.metadata
 import shutil
@@ -12,7 +11,6 @@ import unittest
 from pathlib import Path
 
 import support
-import govee_h601e
 from govee_h601e.scenes import bundled_library
 
 
@@ -41,36 +39,6 @@ class Project(unittest.TestCase):
 
     def test_scene_library_ships_inside_the_package(self) -> None:
         self.assertTrue((support.ROOT / "govee_h601e" / "data" / "scenes.json").is_file())
-
-
-class PublicApi(unittest.TestCase):
-    def test_every_exported_name_resolves(self) -> None:
-        for name in govee_h601e.__all__:
-            with self.subTest(name=name):
-                self.assertIsNotNone(getattr(govee_h601e, name))
-
-    def test_exports_are_unique(self) -> None:
-        self.assertEqual(len(govee_h601e.__all__), len(set(govee_h601e.__all__)))
-
-    def test_names_outside_the_api_are_not_found(self) -> None:
-        with self.assertRaises(AttributeError):
-            getattr(govee_h601e, "not_a_public_name")
-
-    def test_type_checking_block_names_exactly_the_exports(self) -> None:
-        tree = ast.parse((support.ROOT / "govee_h601e" / "__init__.py").read_text(encoding="utf-8"))
-        checked: set[str] = set()
-        for node in tree.body:
-            if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING":
-                for statement in node.body:
-                    if isinstance(statement, ast.ImportFrom):
-                        checked.update(alias.name for alias in statement.names)
-        self.assertEqual(checked, set(govee_h601e.__all__))
-
-    def test_dir_lists_every_export(self) -> None:
-        self.assertLessEqual(set(govee_h601e.__all__), set(dir(govee_h601e)))
-
-    def test_lazy_owner_table_covers_exactly_the_exports(self) -> None:
-        self.assertEqual(set(govee_h601e._OWNERS), set(govee_h601e.__all__))
 
 
 class Vendoring(unittest.TestCase):

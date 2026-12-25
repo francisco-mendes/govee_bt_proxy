@@ -1,30 +1,24 @@
-"""Diagnostics: subcommand parsing and the frames each builds, round A planning and per-lamp isolation, and the GATT
-listing. Every lamp is a FakeLamp; no test can reach an adapter. Round A's real holds are seconds long, so the tests
-drive round_a with short custom plans and only call run_round_a where nothing runs before the open or planning fails."""
+"""Diagnostics: subcommand parsing, the frames each builds, the GATT listing, and Ctrl-C. Every lamp is a FakeLamp; no
+test can reach an adapter."""
 
+import asyncio
 import contextlib
 import io
+import signal
 import unittest
 from unittest import mock
 
 import support  # noqa: F401
-from support import TABLE, FakeCharacteristic, FakeLamp, FakeService, connector_for, fast_session, fast_timing
-from govee_h601e import console, diag, frames
-from govee_h601e.config import LampTable, Light, ScanAll
-from govee_h601e.errors import NotConfirmedError, SceneError
+from support import TABLE, FakeCharacteristic, FakeLamp, FakeService, connector_for, fast_session
+from govee_h601e import diag, frames, runner
 from govee_h601e.frames import Command, ZoneFlags, power, read, zone_baseline, zone_flags_frame
-from govee_h601e.programs import Program, color_submode_check, static
-from govee_h601e.runner import open_sessions
-from govee_h601e.scenes import bundled_library
-from govee_h601e.session import Session
+from govee_h601e.programs import Program
 from govee_h601e.values import Rgb, Segments
 
 MODE_READ = read(Command.MODE)
 POWER_READ = read(Command.POWER)
 RED = Rgb(255, 0, 0)
 BLUE = Rgb(0, 0, 255)
-L1, L2, L3, L4 = TABLE.lights
-LAMPS = {light.name: light for light in TABLE.lights}
 
 
 def parse(*argv: str):  # type: ignore[no-untyped-def]
@@ -58,26 +52,12 @@ class Parsing(unittest.TestCase):
         with self.assertRaises(SystemExit):
             parse("L1", "ring-then-center", "1000", "1", "2", "3")
 
-    def test_round_a_needs_exactly_the_four_named_lamps(self) -> None:
-        parser = diag.build_parser(TABLE)
-        self.assertEqual(len(diag.round_a_lights(TABLE.lights, parser)), 4)
-        for targets in (TABLE.lights[:2], ScanAll()):
-            with self.subTest(targets=targets), contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit):
-                    diag.round_a_lights(targets, parser)
-
-    def test_round_a_takes_lamp_names_in_any_case(self) -> None:
-        lower = LampTable(tuple(Light(light.name.lower(), light.address) for light in TABLE.lights))
-        parser = diag.build_parser(lower)
-        args = parser.parse_args(["l1,l2,l3,l4", "round-a"])
-        self.assertEqual(len(diag.round_a_lights(args.targets, parser)), 4)
-
     def test_help_exits_cleanly_and_lists_the_subcommands(self) -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as caught:
             diag.main(["--help"], table=TABLE)
         self.assertEqual(caught.exception.code, 0)
-        for name in ("ident", "segtest", "zonetest", "zonecycle", "zones", "gatt", "round-a"):
+        for name in ("ident", "segtest", "zonetest", "zonecycle", "zones", "gatt"):
             self.assertIn(name, out.getvalue())
 
 
@@ -122,104 +102,34 @@ class FramesPerSubcommand(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(len(zone_frames), 2)
 
 
-class RoundAPlan(unittest.TestCase):
-    def test_plan_covers_the_four_named_lamps(self) -> None:
-        plan = diag.round_a_plan(LAMPS, bundled_library())
-        self.assertEqual(sorted(light.name for light in plan), ["L1", "L2", "L3", "L4"])
-        self.assertTrue(all(plan[light] for light in plan))
-
-    def test_a_missing_scene_is_refused_when_the_plan_is_built(self) -> None:
-        with self.assertRaises(SceneError):
-            diag.round_a_plan(LAMPS, [])
-
-
-class RoundAExecution(unittest.IsolatedAsyncioTestCase):
-    async def test_a_failing_lamp_does_not_stop_the_others(self) -> None:
-        lamps = {L1.address: FakeLamp(), L2.address: FakeLamp()}
-
-        async def fail(_session: Session) -> None:
-            raise NotConfirmedError("power on: the lamp reports False")
-
-        plan = {
-            L1: (diag.Step("fails at once", fail),),
-            L2: (
-                diag.Step("blue", static([frames.color(BLUE)], color_submode_check()), 0.05),
-                diag.Step("red", static([frames.color(RED)], color_submode_check())),
-            ),
+class Main(unittest.TestCase):
+    def test_gatt_lists_the_reachable_lamps_when_one_is_unreachable_and_sends_nothing(self) -> None:
+        l1, l2, l3 = TABLE.lights[:3]
+        services = [FakeService("svc-1", [FakeCharacteristic("char-a", ["read", "write"])])]
+        lamps = {
+            l1.address: FakeLamp(services=services),
+            l2.address: FakeLamp(fail_connect=TimeoutError("gone")),
+            l3.address: FakeLamp(services=services),
         }
-        with contextlib.redirect_stdout(io.StringIO()):
-            async with open_sessions(TABLE.lights[:2], connector_for(lamps)) as sessions:
-                results = await diag.round_a(sessions, plan)
-                self.assertEqual(lamps[L2.address].disconnects, 0, "sessions stay open until the round ends")
-        by_name = {result.light.name: result for result in results}
-        self.assertEqual(by_name["L1"].reason, "power on: the lamp reports False")
-        self.assertTrue(by_name["L2"].ok)
-        self.assertIn(frames.color(RED), lamps[L2.address].frames, "the second step still ran after L1 failed")
-
-    async def test_a_step_that_does_not_confirm_fails_only_that_lamp(self) -> None:
-        lamps = {L1.address: FakeLamp(ignore_commands={Command.MODE}), L2.address: FakeLamp()}
-        plan = {
-            L1: (diag.Step("color", static([frames.color(RED)], color_submode_check())),),
-            L2: (diag.Step("color", static([frames.color(BLUE)], color_submode_check())),),
-        }
-        with contextlib.redirect_stdout(io.StringIO()):
-            async with open_sessions(TABLE.lights[:2], connector_for(lamps)) as sessions:
-                results = await diag.round_a(sessions, plan)
-        by_name = {result.light.name: result for result in results}
-        self.assertIn("color mode: the lamp reports SceneMode", by_name["L1"].reason)
-        self.assertTrue(by_name["L2"].ok)
-
-    async def test_a_lamp_that_cannot_open_fails_alone_and_the_others_play(self) -> None:
-        lamps = {L1.address: FakeLamp(), L2.address: FakeLamp(answer_hs2=False)}
-        plan = {
-            L1: (diag.Step("red", static([frames.color(RED)], color_submode_check())),),
-            L2: (diag.Step("blue", static([frames.color(BLUE)], color_submode_check())),),
-        }
-        connector = connector_for(lamps, timing=fast_timing(handshake_timeout=0.05))
-        with contextlib.redirect_stdout(io.StringIO()):
-            results = await diag.play_round(plan, connector)
-        by_name = {result.light.name: result for result in results}
-        self.assertEqual(by_name["L2"].reason, "no reply to handshake step 2 within 0.05 s")
-        self.assertTrue(by_name["L1"].ok)
-        self.assertIn(frames.color(RED), lamps[L1.address].frames)
-        self.assertEqual(lamps[L1.address].disconnects, 1)
-
-    async def test_an_empty_scene_library_connects_nothing_and_fails(self) -> None:
-        lamps = {light.address: FakeLamp() for light in TABLE.lights}
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = await diag.run_round_a(TABLE.lights, opener=connector_for(lamps), library=[])
-        self.assertEqual(code, 1)
-        self.assertTrue(out.getvalue().startswith("FAIL: "), out.getvalue())
-        self.assertEqual(sum(lamp.connects for lamp in lamps.values()), 0)
-
-
-class Gatt(unittest.IsolatedAsyncioTestCase):
-    async def test_lists_services_and_sends_nothing(self) -> None:
-        lamp = FakeLamp(services=[FakeService("svc-1", [FakeCharacteristic("char-a", ["write"])])])
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = await diag.run_gatt((L1,), TABLE, opener=connector_for({L1.address: lamp}))
-        self.assertEqual(code, 0)
-        self.assertIn("svc-1", out.getvalue())
-        self.assertIn("char-a", out.getvalue())
-        self.assertEqual(lamp.writes, [])
-
-    async def test_scan_that_finds_no_lamp_is_a_failure(self) -> None:
-        out = io.StringIO()
-        with mock.patch.object(console, "discover", mock.AsyncMock(return_value=[])):
+        with mock.patch.object(runner, "Connector", return_value=connector_for(lamps)):
             with contextlib.redirect_stdout(out):
-                code = await diag.run_gatt(ScanAll(), TABLE)
+                code = diag.main(["L1,L2,L3", "gatt"], table=TABLE)
         self.assertEqual(code, 1)
-        self.assertEqual(out.getvalue().strip(), "FAIL: no GVH601E lights found")
+        listing = [line for name in ("L1", "L3") for line in (f"{name} SVC svc-1", f"{name}     char-a read,write")]
+        lines = out.getvalue().splitlines()
+        self.assertEqual(sorted(lines[:4]), sorted(listing))
+        self.assertEqual(lines[4:], ["ok L1", "FAIL L2: gone", "ok L3"])
+        self.assertEqual([lamp.writes for lamp in lamps.values()], [[], [], []])
 
-    async def test_a_bluetooth_failure_during_the_scan_is_a_fail_line(self) -> None:
-        out = io.StringIO()
-        with mock.patch.object(console, "discover", mock.AsyncMock(side_effect=OSError("adapter is off"))):
-            with contextlib.redirect_stdout(out):
-                code = await diag.run_gatt(ScanAll(), TABLE)
-        self.assertEqual(code, 1)
-        self.assertRegex(out.getvalue().strip(), r"^FAIL: cannot scan for lights: .*adapter is off")
+    def test_ctrl_c_ends_with_exit_code_130(self) -> None:
+        async def interrupted(*_arguments: object) -> int:
+            signal.raise_signal(signal.SIGINT)
+            await asyncio.sleep(60)
+            return 0
+
+        with mock.patch.object(diag, "execute", interrupted):
+            self.assertEqual(diag.main(["L1", "segtest"], table=TABLE), 130)
 
 
 if __name__ == "__main__":

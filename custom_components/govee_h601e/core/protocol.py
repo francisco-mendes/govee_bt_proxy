@@ -6,12 +6,12 @@ Knows bytes and the protocol's type numbers, not what a command means. The only 
 import enum
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 
 from Crypto.Cipher import AES
 
 from .errors import ReplyError
 
-SERVICE_UUID = "00010203-0405-0607-0809-0a0b0c0d1910"
 WRITE_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
 NOTIFY_UUID = "00010203-0405-0607-0809-0a0b0c0d2b10"
 COMM_KEY = b"MakingLifeSmarte"
@@ -76,10 +76,6 @@ class Reply:
     cmd: int
     payload: bytes  # bytes 2..18
 
-    def __post_init__(self) -> None:
-        if len(self.payload) != MAX_PAYLOAD:
-            raise ReplyError(f"reply payload must be {MAX_PAYLOAD} bytes, got {len(self.payload)}")
-
     @property
     def key(self) -> tuple[ProType, int]:
         return self.pro, self.cmd
@@ -104,20 +100,25 @@ class Reply:
         return cls.parse(decrypt(raw, key))
 
 
-def _rc4(data: bytes, key: bytes) -> bytes:
+@lru_cache
+def _keystream(key: bytes) -> bytes:
+    """The RC4 keystream for the bytes of a frame after the AES block. It restarts with every frame."""
     state = list(range(256))
     j = 0
     for i in range(256):
         j = (j + state[i] + key[i % len(key)]) % 256
         state[i], state[j] = state[j], state[i]
     out = bytearray()
-    i = j = 0
-    for byte in data:
-        i = (i + 1) & 255
+    j = 0
+    for i in range(1, FRAME_SIZE - AES_BLOCK + 1):
         j = (j + state[i]) & 255
         state[i], state[j] = state[j], state[i]
-        out.append(state[(state[i] + state[j]) & 255] ^ byte)
+        out.append(state[(state[i] + state[j]) & 255])
     return bytes(out)
+
+
+def _rc4(data: bytes, key: bytes) -> bytes:
+    return bytes(a ^ b for a, b in zip(data, _keystream(key)))
 
 
 def encrypt(plain: bytes, key: bytes) -> bytes:

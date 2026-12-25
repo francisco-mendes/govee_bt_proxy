@@ -14,14 +14,12 @@ from types import MappingProxyType
 from .errors import ReplyError
 from .protocol import ProType, Reply, frame
 from .values import (
-    DEFAULT_SPEED_BYTE,
     KELVIN_MAX,
     Kelvin,
     Percent,
     Rgb,
     SceneCode,
     Segments,
-    SpeedByte,
     ZoneState,
 )
 
@@ -31,7 +29,6 @@ class Command(enum.IntEnum):
     BRIGHTNESS = 0x04
     MODE = 0x05
     ZONE = 0x36
-    DIY = 0x50
 
 
 class SubMode(enum.IntEnum):
@@ -39,25 +36,6 @@ class SubMode(enum.IntEnum):
 
     SCENE = 0x04
     COLOR = 0x15
-
-
-class DiyEffect(enum.IntEnum):
-    """Built-in ring effect codes inside a DIY command."""
-
-    SOLID = 0x01
-    GRADIENT = 0x06
-    CHASE = 0x07
-    STROBE = 0x0A
-    BREATHE = 0x0B
-
-
-class RingEffect(enum.Enum):
-    """Built-in ring effects that take a speed byte. Solid has no speed byte; see solid()."""
-
-    BREATHE = "breathe"
-    STROBE = "strobe"
-    CHASE = "chase"
-    GRADIENT = "gradient"
 
 
 @dataclass(frozen=True)
@@ -71,11 +49,6 @@ class ZoneFlags:
     flag0: bool
     flag1: bool
     flag2: bool
-
-    def __post_init__(self) -> None:
-        for name, value in (("flag0", self.flag0), ("flag1", self.flag1), ("flag2", self.flag2)):
-            if not isinstance(value, bool):
-                raise TypeError(f"zone {name} must be a bool, got {value!r}")
 
     def to_bytes(self) -> bytes:
         return bytes((int(self.flag0), int(self.flag1), int(self.flag2)))
@@ -95,16 +68,9 @@ COLOR_TYPE = 0x01  # second payload byte of a color MODE command
 COLOR_PADDING = bytes(5)  # unused bytes between the color and the segment mask
 WHITE = Rgb(255, 255, 255)
 KELVIN_STEP = 100
-SOLID_SPEED_BYTE = 0x32  # solid has no speed parameter; the lamp receives this fixed byte
 POWER_ON = b"\x01"
 POWER_OFF = b"\x00"
 
-_DIY_SCENE_MARKER = 1
-_DIY_HEADER_MARKER = bytes((1, 0, 0))
-_DIY_FIXED_SIZE = 5
-_GRADIENT_HUE_OFFSET = 0.5
-_GRADIENT_MIN_SATURATION = 0.8
-_GRADIENT_MIN_VALUE = 0.8
 _WARM_HUE = 0.08
 _WARM_SATURATION_SPAN = 0.6
 
@@ -147,57 +113,6 @@ def temperature(kelvin: Kelvin, segments: Segments = Segments.ALL) -> bytes:
         + mask
     )
     return frame(ProType.WRITE, Command.MODE, payload)
-
-
-def _diy(effect: DiyEffect, body: bytes) -> bytes:
-    scene = bytes((_DIY_SCENE_MARKER, effect)) + body
-    payload = (
-        (_DIY_FIXED_SIZE + len(scene)).to_bytes(2, "little")
-        + _DIY_HEADER_MARKER
-        + len(scene).to_bytes(2, "little")
-        + scene
-    )
-    return frame(ProType.WRITE, Command.DIY, payload)
-
-
-def solid(rgb: Rgb) -> bytes:
-    return _diy(DiyEffect.SOLID, bytes((SOLID_SPEED_BYTE, 1, 1)) + rgb.to_bytes())
-
-
-def _breathe(rgb: Rgb, speed: SpeedByte) -> bytes:
-    return _diy(DiyEffect.BREATHE, bytes((speed.value, 4, 1, 1)) + rgb.to_bytes())
-
-
-def _strobe(rgb: Rgb, speed: SpeedByte) -> bytes:
-    return _diy(DiyEffect.STROBE, bytes((speed.value, 1, 1, 1)) + rgb.to_bytes())
-
-
-def _chase(rgb: Rgb, speed: SpeedByte) -> bytes:
-    return _diy(DiyEffect.CHASE, bytes((speed.value, 1, 3, 1)) + rgb.to_bytes())
-
-
-def _gradient(rgb: Rgb, speed: SpeedByte) -> bytes:
-    hue, saturation, value = rgb.to_hsv()
-    other = Rgb.from_hsv(
-        (hue + _GRADIENT_HUE_OFFSET) % 1,
-        max(saturation, _GRADIENT_MIN_SATURATION),
-        max(value, _GRADIENT_MIN_VALUE),
-    )
-    return _diy(DiyEffect.GRADIENT, bytes((speed.value, 2)) + rgb.to_bytes() + other.to_bytes())
-
-
-_RING_EFFECT_BUILDERS: Mapping[RingEffect, Callable[[Rgb, SpeedByte], bytes]] = MappingProxyType(
-    {
-        RingEffect.BREATHE: _breathe,
-        RingEffect.STROBE: _strobe,
-        RingEffect.CHASE: _chase,
-        RingEffect.GRADIENT: _gradient,
-    }
-)
-
-
-def ring_effect(kind: RingEffect, rgb: Rgb, speed: SpeedByte = DEFAULT_SPEED_BYTE) -> bytes:
-    return _RING_EFFECT_BUILDERS[kind](rgb, speed)
 
 
 def zone_flags_frame(flags: ZoneFlags) -> bytes:

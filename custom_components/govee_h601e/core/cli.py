@@ -82,3 +82,5 @@ def main(
         return asyncio.run(_run(arguments, command, lamp_table, opener, socket_path() if socket is None else socket))
     except WireError as exc:
         return print_fail(str(exc))
+    except KeyboardInterrupt:
+        return 130

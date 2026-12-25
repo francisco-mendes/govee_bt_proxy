@@ -63,7 +63,9 @@ def _mix(start: int, end: int, progress: float) -> int:
 
 
 def _mix_brightness(start: int, end: int, progress: float) -> int:
-    """Steps of equal ratio look equal to the eye; equal differences would crawl at the top and leap at the bottom."""
+    """Steps of equal ratio look equal to the eye; equal differences would crawl at the top and leap at the bottom.
+    There is no ratio from 0, so a start of 0 counts as 1."""
+    start = max(start, 1)
     return round(start * (end / start) ** progress)
 
 

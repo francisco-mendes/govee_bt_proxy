@@ -9,7 +9,6 @@ import support  # noqa: F401
 from support import TABLE, FakeLamp, connector_for
 import hw_round_t
 from govee_h601e.frames import Command
-from govee_h601e.runner import open_sessions
 
 NO_WAIT = hw_round_t.RoundTiming(settle=0.0, zone_hold=0.0)
 
@@ -18,7 +17,7 @@ async def _round(lamps: dict[str, FakeLamp]) -> list[hw_round_t.Check]:
     lights = TABLE.lights
     opener = connector_for({light.address: lamps[light.name] for light in lights})
     with contextlib.redirect_stdout(io.StringIO()):
-        async with open_sessions(lights, opener) as sessions:
+        async with hw_round_t.open_sessions(lights, opener) as sessions:
             return await hw_round_t.round_t(sessions, NO_WAIT)
 
 
@@ -31,7 +30,7 @@ def _lamps(**overrides: FakeLamp) -> dict[str, FakeLamp]:
 class RoundT(unittest.IsolatedAsyncioTestCase):
     async def test_every_check_passes_against_a_lamp_that_takes_every_frame(self) -> None:
         checks = await _round(_lamps())
-        self.assertEqual(len(checks), 4 * (8 + 4 + 1))  # 8 broadcast steps, 4 zone steps, power off, per lamp
+        self.assertEqual(len(checks), 4 * (7 + 4 + 1))  # 7 broadcast steps, 4 zone steps, power off, per lamp
         self.assertEqual([check for check in checks if not check.ok], [])
 
     async def test_one_lamp_that_drops_mode_writes_fails_only_its_own_checks(self) -> None:
@@ -49,16 +48,6 @@ class RoundT(unittest.IsolatedAsyncioTestCase):
         zone = [check for check in checks if check.label.startswith("zone ")]
         self.assertEqual(len(zone), 4 * 4)
         self.assertTrue(all("(power only)" in check.label for check in zone))
-
-    async def test_observed_replies_are_logged_for_the_record(self) -> None:
-        lamps = _lamps()
-        out = io.StringIO()
-        lights = TABLE.lights
-        opener = connector_for({light.address: lamps[light.name] for light in lights})
-        with contextlib.redirect_stdout(out):
-            async with open_sessions(lights, opener) as sessions:
-                await hw_round_t.observe(sessions)
-        self.assertEqual(out.getvalue().count("OBSERVED"), 4 * 3)
 
 
 if __name__ == "__main__":

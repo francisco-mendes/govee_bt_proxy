@@ -40,6 +40,10 @@ class _Held:
 
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     open: _Open | None = None
+    latest: Session | None = None  # the last session started: the open one, or the one still in its handshake
+
+    def started(self, session: Session) -> None:
+        self.latest = session
 
 
 class LampPool:
@@ -68,11 +72,7 @@ class LampPool:
             return slot.open.session
         await self._drop(slot)
         stack = AsyncExitStack()
-        try:
-            session = await stack.enter_async_context(self._connector.session(target, name))
-        except BaseException:
-            await stack.aclose()
-            raise
+        session = await stack.enter_async_context(self._connector.session(target, name, on_connected=slot.started))
         slot.open = _Open(stack, session)
         return session
 
@@ -103,11 +103,11 @@ class LampPool:
     def link_lost(self, target: Target, error: Exception) -> None:
         """Mark the lamp's session as cut off, for a caller that learned from outside (a transport's disconnect
         callback) that its link is gone. The next open() or session() replaces it; a command running on it fails with
-        `error` at its next write. A lamp with no session is left alone, so a session that already replaced the dead
-        one is kept."""
+        `error` at its next write, and a handshake in progress fails with it at once. A report that comes before the
+        lamp's next session has started does not touch that session."""
         slot = self._held.get(target_label(target))
-        if slot is not None and slot.open is not None:
-            slot.open.session.fail_link(error)
+        if slot is not None and slot.latest is not None:
+            slot.latest.fail_link(error)
 
     async def release(self, target: Target) -> None:
         """Close and disconnect the lamp's session if it has one. A later command reconnects the lamp.

@@ -229,9 +229,9 @@ class Socket(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ServerError, "symbolic link"):
                 await _fresh_server().listen(link / "server.sock")
 
-    async def test_a_missing_directory_is_created_private(self) -> None:
+    async def test_a_missing_directory_is_created_private_with_its_parents(self) -> None:
         with tempfile.TemporaryDirectory() as holder:
-            directory = Path(holder) / "lamps"
+            directory = Path(holder) / "cache" / "lamps"
             server = _fresh_server({L1.address: FakeLamp()})
             await server.listen(directory / "server.sock")
             try:

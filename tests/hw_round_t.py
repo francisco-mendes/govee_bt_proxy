@@ -11,35 +11,34 @@ import argparse
 import asyncio
 import sys
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # running this file puts tests/ on the path, not the project root
 
-from govee_h601e.config import load_lamp_table  # noqa: E402
-from govee_h601e.frames import Command, RingEffect, read  # noqa: E402
+from govee_h601e.config import Light, load_lamp_table  # noqa: E402
+from govee_h601e.connector import Connector  # noqa: E402
 from govee_h601e.programs import (  # noqa: E402
     Program,
     brightness_program,
     color_program,
     power_program,
-    ring_effect_program,
     ring_temperature_then_center_color_program,
     scene_program,
     temperature_program,
     zone_program,
 )
-from govee_h601e.runner import failure_reason, open_sessions  # noqa: E402
+from govee_h601e.runner import SessionOpener, failure_reason  # noqa: E402
 from govee_h601e.scenes import bundled_library, find  # noqa: E402
 from govee_h601e.session import Session  # noqa: E402
-from govee_h601e.values import DEFAULT_SPEED_BYTE, Kelvin, Percent, Rgb, ZoneState  # noqa: E402
+from govee_h601e.values import Kelvin, Percent, Rgb, ZoneState  # noqa: E402
 
 DISTINCT_BRIGHTNESS = (20, 40, 60, 80)  # one value per lamp, in lamp-file order
 SCENES = ("Aurora", "Rainbow")
 RED = Rgb(255, 0, 0)
-BLUE = Rgb(0, 0, 255)
 MAGENTA = Rgb(255, 0, 255)
 ZONE_TARGETS = (
     ZoneState(center=True, ring=True),
@@ -86,12 +85,15 @@ async def broadcast(
     return checks
 
 
-async def observe(sessions: Mapping[str, Session]) -> None:
-    """Log the raw POWER, BRIGHTNESS and MODE replies of every lamp, unjudged, for the record."""
-    for name, session in sessions.items():
-        for cmd, what in ((Command.POWER, "POWER"), (Command.BRIGHTNESS, "BRIGHTNESS"), (Command.MODE, "MODE")):
-            reply = await session.request(read(cmd))
-            log("OBSERVED", name, what, reply.payload.hex())
+@asynccontextmanager
+async def open_sessions(lights: Sequence[Light], opener: SessionOpener) -> AsyncIterator[dict[str, Session]]:
+    """A session per lamp, keyed by its name. All of them close on exit, also when a later lamp cannot be opened."""
+    async with AsyncExitStack() as stack:
+        sessions: dict[str, Session] = {}
+        for light in lights:
+            log("connecting", light.name)
+            sessions[light.name] = await stack.enter_async_context(opener.session(light.address, light.name))
+        yield sessions
 
 
 def visual(label: str) -> None:
@@ -110,10 +112,6 @@ async def round_t(sessions: Mapping[str, Session], timing: RoundTiming) -> list[
             "ring 2700 K, then center magenta",
             lambda _name, _i: ring_temperature_then_center_color_program(Kelvin(2700), MAGENTA),
         ),
-        (
-            "fx breathe blue (answer only)",
-            lambda _name, _i: ring_effect_program(RingEffect.BREATHE, BLUE, DEFAULT_SPEED_BYTE),
-        ),
     ]
     checks: list[Check] = []
     for label, make in steps:
@@ -125,7 +123,6 @@ async def round_t(sessions: Mapping[str, Session], timing: RoundTiming) -> list[
         visual(label)
         await asyncio.sleep(timing.zone_hold)
     checks += await broadcast(sessions, lambda _name, _i: power_program(False), "power off")
-    await observe(sessions)
     return checks
 
 
@@ -134,7 +131,7 @@ async def run(timing: RoundTiming) -> int:
     if len(table.lights) != 4:
         log("FAIL: round T needs exactly four lamps in the lamp file; found", len(table.lights))
         return 1
-    async with open_sessions(table.lights) as sessions:
+    async with open_sessions(table.lights, Connector()) as sessions:
         checks = await round_t(sessions, timing)
     failed = [check for check in checks if not check.ok]
     log(f"{len(checks) - len(failed)} of {len(checks)} checks ok")

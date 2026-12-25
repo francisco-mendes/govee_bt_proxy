@@ -27,7 +27,6 @@ from .arguments import (
 )
 from .config import LampTable, Targets
 from .errors import CommandError, H601EError
-from .frames import RingEffect
 from .programs import (
     Program,
     breathe_program,
@@ -36,14 +35,12 @@ from .programs import (
     color_program,
     power_program,
     rainbow_program,
-    ring_effect_program,
     scene_program,
-    solid_program,
     temperature_program,
     zone_program,
 )
 from .scenes import bundled_library, find
-from .values import DEFAULT_SPEED_BYTE, KELVIN_MAX, KELVIN_MIN, Kelvin, Percent, Segments, SpeedByte, ZoneState
+from .values import KELVIN_MAX, KELVIN_MIN, Kelvin, Percent, Segments, ZoneState
 
 
 @dataclass(frozen=True)
@@ -59,28 +56,12 @@ def _color_command(commands: Any, name: str, help_text: str, segments: Segments)
     leaf.add_argument("rgb", action=RgbAction)
 
 
-def _fx_command(commands: Any) -> None:
-    fx = add_command(commands, "fx", "built-in ring effect")
-    kinds = fx.add_subparsers(dest="effect", metavar="EFFECT", required=True)
-    solid = add_command(kinds, "solid", "solid color (no speed)", lambda a: solid_program(a.rgb))
-    solid.add_argument("rgb", action=RgbAction)
-    for kind in RingEffect:
-        leaf = add_command(
-            kinds,
-            kind.value,
-            f"{kind.value} ring effect",
-            lambda a, k=kind: ring_effect_program(k, a.rgb, a.speed),
-        )
-        leaf.add_argument("rgb", action=RgbAction)
-        leaf.add_argument("--speed", type=whole_number(SpeedByte), default=DEFAULT_SPEED_BYTE, help="0..255")
-
-
 def _timed_leaf(kinds: Any, name: str, help_text: str, make: Factory, *, takes_color: bool) -> None:
     leaf = add_command(kinds, name, help_text, make)
     if takes_color:
         leaf.add_argument("rgb", action=RgbAction)
-    leaf.add_argument("secs", type=seconds, metavar="SECS")
-    leaf.add_argument("period", type=seconds, metavar="PERIOD")
+    leaf.add_argument("secs", type=seconds, metavar="SECS", help="how long to run, in seconds")
+    leaf.add_argument("period", type=seconds, metavar="PERIOD", help="seconds per cycle")
 
 
 def _anim_command(commands: Any) -> None:
@@ -144,8 +125,6 @@ def build_parser(table: LampTable) -> argparse.ArgumentParser:
     )
     leaf.add_argument("center", type=whole_number(zone_flag), metavar="CENTER", help="0 or 1")
     leaf.add_argument("ring", type=whole_number(zone_flag), metavar="RING", help="0 or 1")
-
-    _fx_command(commands)
 
     leaf = add_command(
         commands,

@@ -33,9 +33,6 @@ class Rgb:
         """Each channel multiplied by `level` (0..1) and truncated."""
         return Rgb(int(self.r * level), int(self.g * level), int(self.b * level))
 
-    def to_hsv(self) -> tuple[float, float, float]:
-        return colorsys.rgb_to_hsv(self.r / 255, self.g / 255, self.b / 255)
-
     @classmethod
     def from_hsv(cls, hue: float, saturation: float, value: float) -> "Rgb":
         r, g, b = colorsys.hsv_to_rgb(hue, saturation, value)
@@ -60,19 +57,6 @@ class Kelvin:
 
     def __post_init__(self) -> None:
         in_range("color temperature (kelvin)", self.value, KELVIN_MIN, KELVIN_MAX)
-
-
-@dataclass(frozen=True)
-class SpeedByte:
-    """The speed byte of a built-in ring effect. Its meaning is set by the effect, not by this type."""
-
-    value: int
-
-    def __post_init__(self) -> None:
-        in_range("speed byte", self.value, 0, 255)
-
-
-DEFAULT_SPEED_BYTE = SpeedByte(0x32)
 
 
 @dataclass(frozen=True)

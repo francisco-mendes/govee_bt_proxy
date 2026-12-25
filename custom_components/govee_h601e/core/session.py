@@ -83,18 +83,6 @@ class Client(Transport, Protocol):
     async def disconnect(self) -> object: ...
 
 
-@dataclass(frozen=True)
-class CharacteristicInfo:
-    uuid: str
-    properties: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class ServiceInfo:
-    uuid: str
-    characteristics: tuple[CharacteristicInfo, ...]
-
-
 def _describe(key: ReplyKey) -> str:
     return f"{key[0].name} 0x{key[1]:02x}"
 
@@ -120,6 +108,7 @@ class Session:
         self._closed = False
         self._key: bytes | None = None
         self._handshake_inbox: asyncio.Queue[bytes] | None = None
+        self._opening: asyncio.Timeout | None = None  # set while open() waits on the lamp
         self._pending: dict[ReplyKey, asyncio.Future[Reply]] = {}
         self._quarantine: dict[ReplyKey, float] = {}
         self._heartbeat_task: asyncio.Task[None] | None = None
@@ -128,16 +117,18 @@ class Session:
 
     @property
     def link_failure(self) -> Exception | None:
-        """Why the link is known to be down: the write error that ended the heartbeat, or the error given to
-        fail_link(). None while the link is believed to be up."""
+        """Why the link is known to be down: the first write error, or the error given to fail_link(). None while the
+        link is believed to be up."""
         return self._link_failure
 
     def fail_link(self, error: Exception) -> None:
-        """Record that the link is down, learned outside the session (a transport's disconnect callback). Later
-        writes raise `error`, the heartbeat stops, and requests already waiting for a reply raise `error` at once.
-        A failure recorded earlier is kept."""
+        """Record that the link is down: a write failed, or a transport's disconnect callback reported it. Later
+        writes raise `error`, the heartbeat stops, and an open() in progress and requests already waiting for a reply
+        raise `error` at once. A failure recorded earlier is kept."""
         if self._link_failure is None:
             self._link_failure = error
+            if self._opening is not None:
+                self._opening.reschedule(asyncio.get_running_loop().time())
         for future in self._pending.values():
             if not future.done():
                 future.set_exception(error)
@@ -151,15 +142,27 @@ class Session:
         await self.close()
 
     async def open(self) -> None:
-        """Start notifications, run the handshake and start the heartbeat. The transport must already be connected."""
+        """Start notifications, run the handshake and start the heartbeat. The transport must already be connected.
+
+        Raises the link failure at once if fail_link() is called meanwhile.
+        """
         if self._opened:
             raise RuntimeError(f"{self.name}: open() called twice")
         self._opened = True
         try:
             self._handshake_inbox = asyncio.Queue()
-            await self._transport.start_notify(NOTIFY_UUID, self._on_notify)
-            self._notifying = True
-            self._key = await self._handshake()
+            try:
+                # No limit of its own: fail_link() moves the deadline to now, which ends whatever wait is in progress.
+                async with asyncio.timeout(None) as self._opening:
+                    await self._transport.start_notify(NOTIFY_UUID, self._on_notify)
+                    self._notifying = True
+                    self._key = await self._handshake()
+            except TimeoutError:
+                if self._link_failure is not None:
+                    raise self._link_failure from None
+                raise
+            finally:
+                self._opening = None
             stale = self._handshake_inbox.qsize()
             self._handshake_inbox = None
             if stale:
@@ -242,14 +245,8 @@ class Session:
                 # No answer came and the lamp may still send one: the next request with this key waits the window out.
                 self._quarantine[key] = loop.time() + self._timing.late_reply_window
 
-    def gatt_services(self) -> tuple[ServiceInfo, ...]:
-        return tuple(
-            ServiceInfo(
-                service.uuid,
-                tuple(CharacteristicInfo(c.uuid, tuple(c.properties)) for c in service.characteristics),
-            )
-            for service in self._transport.services
-        )
+    def gatt_services(self) -> Iterable[ServiceLike]:
+        return self._transport.services
 
     async def _handshake(self) -> bytes:
         """Run HS1 and HS2 and return the session key that HS1 carries."""
@@ -262,7 +259,7 @@ class Session:
         assert inbox is not None
         try:
             async with asyncio.timeout(self._timing.handshake_timeout) as deadline:
-                await self._transport.write_gatt_char(WRITE_UUID, handshake(step), response=False)
+                await self._write_encrypted(handshake(step))
                 while True:
                     reply = _decode(await inbox.get(), COMM_KEY)
                     if reply is not None and reply.pro is ProType.HANDSHAKE and reply.cmd == step:
@@ -301,11 +298,17 @@ class Session:
         return self._key
 
     async def _write(self, plain: bytes) -> None:
-        key = self._open_key()
+        await self._write_encrypted(encrypt(plain, self._open_key()))
+        self._last_write = asyncio.get_running_loop().time()
+
+    async def _write_encrypted(self, data: bytes) -> None:
         if self._link_failure is not None:
             raise self._link_failure
-        await self._transport.write_gatt_char(WRITE_UUID, encrypt(plain, key), response=False)
-        self._last_write = asyncio.get_running_loop().time()
+        try:
+            await self._transport.write_gatt_char(WRITE_UUID, data, response=False)
+        except TRANSPORT_ERRORS as exc:
+            self.fail_link(exc)
+            raise
 
     async def _wait_out_quarantine(self, key: ReplyKey) -> None:
         loop = asyncio.get_running_loop()
@@ -316,7 +319,7 @@ class Session:
     async def _heartbeat_loop(self) -> None:
         """Send a heartbeat once no frame has been written for the heartbeat interval, until the link is known down.
 
-        A failed write is kept as the link failure, so the next command reports it with its own error type.
+        A failed write is the link failure, so the next command reports it with its own error type.
         """
         loop = asyncio.get_running_loop()
         try:
@@ -325,9 +328,7 @@ class Session:
                 if idle > 0:
                     await asyncio.sleep(idle)
                     continue
-                key = self._open_key()
-                await self._transport.write_gatt_char(WRITE_UUID, encrypt(self._heartbeat, key), response=False)
-                self._last_write = loop.time()
+                await self._write(self._heartbeat)
         except TRANSPORT_ERRORS as exc:
-            log.warning("%s: heartbeat write failed; the next command reports the lost link", self.name, exc_info=exc)
-            self.fail_link(exc)  # keeps an earlier failure, and fails the requests now waiting for a reply
+            log.warning("%s: heartbeat write failed; the next command reports the lost link: %r", self.name, exc)
+            log.debug("%s: heartbeat write failure", self.name, exc_info=exc)

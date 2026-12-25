@@ -1,4 +1,4 @@
-"""Runner: one result per lamp with isolated failures, the failure text, and open_sessions cleanup.
+"""Runner: one result per lamp with isolated failures, and the failure text.
 
 Every test uses a fake transport or a fake opener. None of them can reach a real adapter.
 """
@@ -15,7 +15,7 @@ from govee_h601e.config import Light
 from govee_h601e.errors import HandshakeError, NoReplyError, NotConfirmedError
 from govee_h601e.frames import power
 from govee_h601e.programs import Program, power_program
-from govee_h601e.runner import LampOpenError, LampResult, failure_reason, open_sessions, run_on_lights
+from govee_h601e.runner import LampResult, failure_reason, run_on_lights
 from govee_h601e.session import Session
 
 L1 = Light("L1", "AA")
@@ -105,29 +105,6 @@ class RunOnLights(unittest.IsolatedAsyncioTestCase):
         opener = RecordingOpener({"AA": FakeLamp()})
         with self.assertRaises(asyncio.CancelledError):
             await run_on_lights([L1], _raising(asyncio.CancelledError()), opener)
-
-
-class OpenSessions(unittest.IsolatedAsyncioTestCase):
-    async def test_yields_sessions_keyed_by_name_and_closes_in_reverse(self) -> None:
-        opener = RecordingOpener({"AA": FakeLamp(), "BB": FakeLamp()})
-        async with open_sessions([L1, L2], opener) as sessions:
-            self.assertEqual(sorted(sessions), ["L1", "L2"])
-        self.assertEqual(opener.events, ["open L1", "open L2", "close L2", "close L1"])
-
-    async def test_every_session_is_closed_when_the_body_fails(self) -> None:
-        lamps = {"AA": FakeLamp(), "BB": FakeLamp()}
-        with self.assertRaises(RuntimeError):
-            async with open_sessions([L1, L2], connector_for(lamps)):
-                raise RuntimeError("body failed")
-        self.assertEqual((lamps["AA"].disconnects, lamps["BB"].disconnects), (1, 1))
-
-    async def test_a_lamp_that_cannot_open_is_named_and_the_open_ones_are_closed(self) -> None:
-        lamps = {"AA": FakeLamp(), "BB": FakeLamp(answer_hs2=False)}
-        with self.assertRaisesRegex(LampOpenError, "^L2: no reply to handshake step 2"):
-            async with open_sessions([L1, L2], connector_for(lamps, timing=fast_timing(handshake_timeout=0.05))):
-                pass
-        self.assertEqual(lamps["AA"].disconnects, 1)
-        self.assertEqual(lamps["BB"].disconnects, 1)
 
 
 if __name__ == "__main__":

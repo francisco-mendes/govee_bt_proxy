@@ -8,7 +8,8 @@ from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_ADDRESS
 
-from .const import DOMAIN, LOCAL_NAME_PREFIX
+from .const import DOMAIN
+from .core.connector import LAMP_NAME_PREFIX
 
 
 class GoveeH601EConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -29,7 +30,7 @@ class GoveeH601EConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_bluetooth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
-            return await self._create_entry()
+            return self._create_entry()
         self._set_confirm_only()
         return self.async_show_form(
             step_id="bluetooth_confirm",
@@ -47,7 +48,7 @@ class GoveeH601EConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_abort(reason="lamp_not_found")
             self._address = address
             self._name = name
-            return await self._create_entry()
+            return self._create_entry()
 
         lamps = {info.address: f"{info.name} ({info.address})" for info in self._unconfigured_lamps()}
         if not lamps:
@@ -62,11 +63,9 @@ class GoveeH601EConfigFlow(ConfigFlow, domain=DOMAIN):
         return [
             info
             for info in bluetooth.async_discovered_service_info(self.hass, connectable=True)
-            if info.name.startswith(LOCAL_NAME_PREFIX) and info.address not in configured
+            if info.name.startswith(LAMP_NAME_PREFIX) and info.address not in configured
         ]
 
-    async def _create_entry(self) -> ConfigFlowResult:
+    def _create_entry(self) -> ConfigFlowResult:
         assert self._address is not None and self._name is not None
-        await self.async_set_unique_id(self._address, raise_on_progress=False)
-        self._abort_if_unique_id_configured()
         return self.async_create_entry(title=self._name, data={CONF_ADDRESS: self._address})

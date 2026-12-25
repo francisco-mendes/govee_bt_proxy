@@ -9,8 +9,8 @@ FakeLamp modelling notes
                         frame). A color frame has zeros there, so its reply is `15 00 00`; a temperature frame
                         carries its kelvin there. Both observed on L2.
     MODE scene (0x05, submode 0x04)  the reply becomes 04 then the scene code (bytes 3..4 of the frame, little-endian).
-    zone (0x36), DIY (0x50), uploads (0xA3)  change nothing that a read reports. Observed on L2: zone and DIY
-                        frames leave the MODE reply unchanged, and the ZONE read is always zeros.
+    zone (0x36), uploads (0xA3)  change nothing that a read reports. Observed on L2: zone frames leave the MODE reply
+                        unchanged, and the ZONE read is always zeros.
 - Reads answer with the state, or with `read_payloads[cmd]` when a test overrides it.
 - Every write is echoed unless `echo` is False. Echoes are not used by any confirmation.
 - `ignore_commands` drops the named write commands: not applied and not echoed. This is how a test makes a
@@ -87,7 +87,6 @@ class FakeLamp:
         fail_connect: BaseException | None = None,
         fail_disconnect: bool = False,
         fail_stop_notify: bool = False,
-        fail_writes: bool = False,
         services: Iterable[FakeService] = (),
     ) -> None:
         self.answer_hs1 = answer_hs1
@@ -103,7 +102,7 @@ class FakeLamp:
         self.fail_connect = fail_connect
         self.fail_disconnect = fail_disconnect
         self.fail_stop_notify = fail_stop_notify
-        self.fail_writes = fail_writes
+        self.fail_writes = False
         self.services = tuple(services)
         self.connected = connected
         self.connects = 0

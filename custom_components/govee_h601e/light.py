@@ -1,6 +1,5 @@
 """The lamp as one light: power, brightness, RGB, color temperature, and scenes as effects."""
 
-from dataclasses import replace
 from typing import Any
 
 from homeassistant.components.light import (
@@ -20,12 +19,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoredExtraData, RestoreEntity
 
 from .core.looks import Mode
-from .core.programs import scene_program
-from .core.scenes import Scene
 from .core.values import KELVIN_MAX, KELVIN_MIN, Rgb
 from .entity import LampEntity
 from .lamp import Lamp
-from .logic import kelvin_from_ha, percent_from_ha, scene_speed
+from .logic import kelvin_from_ha, percent_from_ha
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
@@ -80,33 +77,21 @@ class GoveeLight(LampEntity, LightEntity, RestoreEntity):
             self._lamp.restore_dimmed(**dimmed)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Send everything the call names at once. An effect is played first, and an unknown one is refused before the
-        lamp is touched."""
-        lamp = self._lamp
+        """Send everything the call names as one command. An unknown effect is refused before the lamp is touched."""
         level: int | None = kwargs.get(ATTR_BRIGHTNESS)
         brightness = None if level is None else percent_from_ha(level)
-        transition: float = kwargs.get(ATTR_TRANSITION, 0)
         mode: Mode | None = None
 
         if (effect := kwargs.get(ATTR_EFFECT)) is not None:
-            scene = _scene_named(lamp, effect)
-            await lamp.send(scene_program(scene, scene_speed(scene, lamp.speed)), "scene")
-            lamp.set_light(replace(lamp.light, on=True, effect=effect, kelvin=None))
-            if brightness is None:
-                return
+            if effect not in self._lamp.hub.scenes.by_name:
+                raise ServiceValidationError(f"Unknown effect: {effect}")
         elif (rgb := kwargs.get(ATTR_RGB_COLOR)) is not None:
             mode = Rgb(*rgb)
         elif (kelvin := kwargs.get(ATTR_COLOR_TEMP_KELVIN)) is not None:
             mode = kelvin_from_ha(kelvin)
-        await lamp.turn_on(brightness=brightness, mode=mode, transition=transition)
+        await self._lamp.turn_on(
+            brightness=brightness, mode=mode, effect=effect, transition=kwargs.get(ATTR_TRANSITION, 0)
+        )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._lamp.turn_off(transition=kwargs.get(ATTR_TRANSITION, 0))
-
-
-def _scene_named(lamp: Lamp, effect: str) -> Scene:
-    """The scene behind an effect name. Names that are not in the effect list raise before any frame is sent."""
-    scene = lamp.hub.scenes.by_name.get(effect)
-    if scene is None:
-        raise ServiceValidationError(f"Unknown effect: {effect}")
-    return scene

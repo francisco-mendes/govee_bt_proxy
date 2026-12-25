@@ -21,7 +21,6 @@ from .frames import (
     Command,
     ColorMode,
     ModeState,
-    RingEffect,
     SceneMode,
     brightness,
     brightness_of,
@@ -30,9 +29,7 @@ from .frames import (
     power,
     power_state,
     read,
-    ring_effect,
     rounded_kelvin,
-    solid,
     temperature,
     zone_baseline,
     zone_flag_frames,
@@ -40,12 +37,12 @@ from .frames import (
 from .protocol import Reply
 from .scenes import Scene, SceneFrames, scene_frames
 from .session import Session
-from .values import Kelvin, Percent, Rgb, Seconds, Segments, SpeedByte, SpeedLevel, ZoneState
+from .values import Kelvin, Percent, Rgb, Seconds, Segments, SpeedLevel, ZoneState
 
 Program = Callable[[Session], Awaitable[None]]
 
-# Pacing of the scene upload, as it was observed working on the lamps. Do not change without a
-# hardware check: the lamp applies the scene only when these pauses are kept.
+# Pacing of the scene upload, as it was observed working on the lamps. Other pauses were not tried: do not
+# change these without a hardware check.
 POWER_SETTLE = 0.3  # after power on, before the zone baseline
 BASELINE_SETTLE = 0.3  # after the zone baseline, before the first upload packet
 UPLOAD_GAP = 0.05  # after each upload packet
@@ -73,16 +70,7 @@ class Readback[T]:
     accept: Callable[[T], bool]
 
 
-@dataclass(frozen=True)
-class Answer:
-    """Read `cmd` after the frames. The reply must decode; its value is not compared."""
-
-    what: str
-    cmd: Command
-    decode: Callable[[Reply], object]
-
-
-Check = Readback[Any] | Answer
+Check = Readback[Any]
 
 
 def _decode[T](reply: Reply, what: str, decode: Callable[[Reply], T]) -> T:
@@ -96,7 +84,7 @@ def _decode[T](reply: Reply, what: str, decode: Callable[[Reply], T]) -> T:
 async def confirm(session: Session, check: Check) -> None:
     """Send the confirming read and judge the answer. A reply that does not decode is a NotConfirmedError too."""
     actual = _decode(await session.request(read(check.cmd)), check.what, check.decode)
-    if isinstance(check, Readback) and not check.accept(actual):
+    if not check.accept(actual):
         raise NotConfirmedError(f"{check.what}: the lamp reports {actual}")
 
 
@@ -183,9 +171,9 @@ def scene_check(scene: Scene) -> Readback[ModeState]:
     return Readback(f"scene {scene.label}", Command.MODE, mode_state, lambda mode: mode == expected)
 
 
-def power_answer() -> Answer:
-    """Power read answered, value not compared. For commands with no reading of their own (DIY effects, raw zones)."""
-    return Answer("power (answer only)", Command.POWER, power_state)
+def power_answer() -> Readback[bool]:
+    """Power read answered, value not compared. For raw zone frames, which have no reading of their own."""
+    return Readback("power (answer only)", Command.POWER, power_state, lambda _on: True)
 
 
 def static(frames: Sequence[bytes], check: Check) -> Program:
@@ -241,14 +229,6 @@ def ring_temperature_then_center_color_program(kelvin: Kelvin, rgb: Rgb) -> Prog
     return static([temperature(kelvin, Segments.RING), color(rgb, Segments.CENTER)], color_submode_check())
 
 
-def solid_program(rgb: Rgb) -> Program:
-    return static([solid(rgb)], power_answer())
-
-
-def ring_effect_program(kind: RingEffect, rgb: Rgb, speed: SpeedByte) -> Program:
-    return static([ring_effect(kind, rgb, speed)], power_answer())
-
-
 def zone_program(state: ZoneState) -> Program:
     """Set the center and ring zones. Both off is a power-off; otherwise power on, settle, then the baseline and
     the flags back to back.
@@ -271,8 +251,8 @@ def zone_program(state: ZoneState) -> Program:
 
 
 def scene_program(scene: Scene, speed: SpeedLevel | None = None) -> Program:
-    """Play a scene and confirm the scene code the lamp reports. Frames are built here, so an unsupported scene
-    is refused before any connect."""
+    """Play a scene and confirm the scene code the lamp reports. Frames are built here, so a speed the scene does not
+    offer is refused before any connect."""
     frames: SceneFrames = scene_frames(scene, speed)
 
     async def program(session: Session) -> None:

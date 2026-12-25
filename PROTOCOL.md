@@ -6,7 +6,7 @@ and not observed). Nothing else is claimed.
 
 ## Sources
 
-- Frame layout, handshake, encryption, color and DIY frames: github.com/steinseifers/ha-govee-h601e-ble.
+- Frame layout, handshake, encryption and color frames: github.com/steinseifers/ha-govee-h601e-ble.
 - Multi-packet upload: a port of `prepareMultiplePacketsData` in github.com/Beshelmek/govee_ble_lights.
 - Scene upload and select frame: Govee Home 7.2.30 (`ScenesOp.parseSceneV1`, `MultiNewScenesController*`).
 - Scene speed: Govee Home 7.2.30 (`SceneSpeedM.g`, `ParamsV2.parserRGBICEffectV2`).
@@ -44,7 +44,7 @@ Encryption: the first 16 bytes with AES-128-ECB, the last 4 bytes with RC4, both
 The handshake uses `MakingLifeSmarte`; afterwards the session key from HS1 is used in both directions.
 
 Replies are matched on `(proType, cmd)` only. Reply checksums are not checked. **Unverified:** that the lamp
-sends valid checksums, and that its replies are the same shape as the sources describe.
+sends valid checksums.
 
 ## Handshake
 
@@ -53,7 +53,8 @@ sends valid checksums, and that its replies are the same shape as the sources de
 3. Write HS2 (`E7 02`, same encoding).
 4. The lamp answers `E7 02`.
 
-A missing answer to either step raises `HandshakeError` after the handshake timeout (6 s, `SessionTiming`).
+A missing answer to either step raises `HandshakeError` after the handshake timeout (6 s, `SessionTiming`; 15 s in
+Home Assistant). A link lost during the handshake raises the link's error at once.
 
 ## Commands (proType `0x33`)
 
@@ -65,7 +66,6 @@ A missing answer to either step raises `HandshakeError` after the handshake time
 | `0x05` | `15 01 FF FF FF Kh Kl R G B m0 m1 m2` | white at `K` (2700..6500, rounded to 100) with an approximate color, on the segments in mask `m0 m1 m2` |
 | `0x05` | `04 code_lo code_hi 00 00` | select scene `code` |
 | `0x36` | `a b c` | zone flags, see "Zones" |
-| `0x50` | DIY payload | built-in ring effects: solid, breathe, strobe, chase, gradient |
 
 Segment masks: bits 0..5 are the six ring segments, bits 6..13 the center.
 `RING` is `3F 00 00`, `CENTER` is `C0 3F 00`, `ALL` is `FF 3F 00`.
@@ -87,30 +87,19 @@ then `RING` (L3). The MODE read reported 2700 K in every case, so it cannot tell
   Per-zone dimming therefore works by scaling the color.
 
 The two sequences are sent by programs of their own, and `diag center-then-ring` and `diag ring-then-center`
-send them. They are the only verified multi-frame color sequences.
-
-### Solid and ring effects
-
-The DIY payload carries the speed byte of each effect. Solid has no speed parameter: the lamp receives the
-fixed byte `0x32` (`SOLID_SPEED_BYTE`). **Unverified:** that the effects render as described, and that the speed
-byte has the meaning the sources give.
-
-**Observed on L2** (by eye, 5 identical cycles of whole-lamp green, `fx breathe` blue, whole-lamp red): the ring
-showed no blue and no breathing. The lamp only toggled between green and red. The frames are sent and the lamp
-answers a power read, so the effects are acknowledged but not rendered. Only `breathe` was tried in this run;
-earlier runs found the same for the other DIY effects (not re-observed since the refactor).
+send them. They are the only verified sequences that mix a temperature and a color.
 
 ## Reads (proType `0xAA`)
 
 | cmd | Answer | Used by |
 | --- | --- | --- |
-| `01` | payload byte 0: `1` on, `0` off | confirmation of power, zone programs and the effects |
+| `01` | payload byte 0: `1` on, `0` off | confirmation of power, zone programs and raw zone frames |
 | `04` | payload byte 0: brightness | confirmation of brightness |
 | `05` | payload bytes 0..2: the mode, see below | confirmation of color, temperature, scene and animations |
 | `36` | all zeros (observed) | the heartbeat only; its answer is dropped |
 
-**Unverified:** that the power and brightness reads answer as above on a lamp. A lamp that did not answer them
-would fail every program that confirms with them. The MODE layouts below were observed.
+**Unverified:** that the brightness read answers as above on a lamp. A power read was answered on L2; that it reports
+both on and off correctly was not recorded. The MODE layouts below were observed.
 
 ### MODE reply (`05`), observed on L2 (verified)
 
@@ -147,7 +136,7 @@ The library's `sceneType` decides the upload. The upload is the bytes that follo
 | --- | --- | --- | --- |
 | 6 (V5) | `0x0A` (19 scenes) | the whole blob, unchanged | **verified** on lamps, with the sequence below |
 | 2 (RGBIC) | `01`..`05` (48 scenes) | header `02`, then the whole blob | **verified** by eye for Thunderstorm (layout `05`, L3), and for Siren, Candy Cane and Carnival at three speeds; the other scenes of this type were not looked at |
-| 5 | `0x50` (9 scenes) | command byte `58`, then the blob without its layout byte | **verified** by eye for all nine scenes; speed for five of them, see "Speed" |
+| 5 | `0x50` (9 scenes) | command byte `58`, then the blob without its layout byte | **verified** by eye for all nine scenes; five take speed, seen on Stacking, Refresh and the center of Forest, see "Speed" |
 
 The select frame is `33 05 04 <code lo> <code hi> 00 00`.
 
@@ -208,9 +197,10 @@ makes short A/B runs harder to judge.
 The six V5 scenes Cherry blossoms, Fall, Karst Cave, Ghost, Starry Sky and Mars were each shown at levels 0, 1 and 2
 on L1, L2 and L3: faster from level 0 to 2 on all six, with Mars hard to tell.
 
-**Unverified:** the 22 RGBIC scenes; Day and Night and Light speed. In the library data the stored blob equals level
-1 for 25 of the 37 scenes. It equals level 0 for Mars, Thanksgiving, Earth, Forest and Day and Night, level 2 for
-Energetic and Heartbeat, and none of the three for Ghost, Summer, Jack-o'-lantern, Stacking and Refresh.
+**Unverified:** speed on Wave, on the other 22 RGBIC scenes that offer it, and on Day and Night and Light. In the
+library data the stored blob equals level 1 for 25 of the 37 scenes. It equals level 0 for Mars, Thanksgiving, Earth,
+Forest and Day and Night, level 2 for Energetic and Heartbeat, and none of the three for Ghost, Summer,
+Jack-o'-lantern, Stacking and Refresh.
 
 ## Zones: center and ring
 
@@ -302,10 +292,10 @@ Round T shows the zone states for a person to compare.
 | Zone: baseline to flags (no pause) | 0 s | the intermediate "both" state remains; see "Zones" |
 | Heartbeat: read `36` after 4 s without a write (`heartbeat_interval`) | 4 s | **unverified**; the lamp's idle timeout is not measured |
 | Animation frame gap, loop gap (`ANIM_FRAME_GAP`, `ANIM_LOOP_GAP`) | 0.035 s, 0.02 s | **unverified** |
-| Home Assistant light command: between frames (`WRITE_GAP`) | 0.02 s | **unverified** on a lamp for mixed commands; the app's own gap, see "Research notes" |
+| Home Assistant light command: between frames (`WRITE_GAP`) | 0.02 s | the app's own gap, see "Research notes"; **observed** to work from Home Assistant on four lamps |
 | Home Assistant light command to a dark lamp: frames sent again after `FRAME_GAP` | 0.15 s | **unverified** as necessary |
-| Fade: after each frame (`FADE_GAP`) | 0.035 s | **unverified** |
-| Request timeout (`request_timeout`) | 2 s | **unverified** |
+| Fade: after each frame (`FADE_GAP`) | 0.035 s | **observed** to work on four lamps through ESPHome proxies; the steps stay visible |
+| Request timeout (`request_timeout`) | 2 s; 8 s in Home Assistant | **unverified** |
 
 ## Confirmation
 
@@ -325,7 +315,6 @@ the read cannot show.
 | scene | `05` MODE | the selected scene: the reply must equal `04` and the scene code |
 | two-frame color sequences | `05` MODE | color submode only. The reply after a mixed sequence was not probed. *partly* |
 | animations (`anim breathe`, `chase`, `rainbow`) | `05` MODE | color submode only. The frames of the animation are not read. *partly* |
-| fx solid, breathe, strobe, chase, gradient (DIY) | `01` power | only that the lamp answered a power read after the frames. The effect is not confirmed |
 | raw zone frames (`diag zones`) | `01` power | only that the lamp answered. The flags are not confirmed |
 
 A write's own echo is never used for `ok`. A confirming read is answered by the lamp's state, so a dropped
@@ -335,14 +324,12 @@ frame is caught when that state differs from the one aimed for. Two limits follo
   frame was dropped. The regression tests pin this limit.
 - An undecodable reply is not a pass. It is a failure that reports the reply's bytes.
 
-**Unverified:** that the power and brightness reads answer as described on a lamp (see "Reads").
-
 ## Late replies
 
-After a request times out, its key is held back for the late-reply window (0.5 s, `SessionTiming`). The next
-request with the same key waits out the window before it registers, so a reply that arrives inside the window is
-dropped. A reply that arrives after the window is taken by the next request with that key, because the two
-cannot be told apart.
+After a request times out, its key is held back for the late-reply window (0.5 s, `SessionTiming`; 2 s in Home
+Assistant). The next request with the same key waits out the window before it registers, so a reply that arrives
+inside the window is dropped. A reply that arrives after the window is taken by the next request with that key,
+because the two cannot be told apart.
 
 ## Research notes (read from sources)
 
@@ -356,9 +343,8 @@ Beshelmek/govee_ble_lights and wez/govee2mqtt, and egold555/Govee-Reverse-Engine
   `MultiDiyFixedDeviceController`, command byte `0x58`, which drops the layout byte and adds no prefix. Tried on
   lamps: A3 upload of `58` plus the blob without its first byte, then the select frame, shows Forest. This is the
   sender in "Scenes". The MTU prefix the app may add was not needed.
-- **Type-2 scene speed.** `SceneSpeedM.g` rewrites one speed byte per effect block (color `[1]`, area move `[2]`,
-  in-area move `[2]`, brightness `[3]`) from per-page arrays in the scene's speed config JSON, indexed by speed
-  level. Only for sceneType 2 and 4. Implemented for sceneType 2; see "Speed". sceneType 4 is not sent.
+- **Scene speed.** The app applies `SceneSpeedM.g` only to sceneType 2 and 4. This code applies the same patch to
+  sceneType 2 and 6; see "Speed". sceneType 4 is not sent.
 - **Command `0x36`.** The app's one use on the H601EF path ("close center" in night mode) sends two-byte payloads,
   inferred as `33 36 01 01` then `33 36 00 00`. **Observed on L1** (by eye; lamp set to a colored center and ring by
   the baseline `1,1,1` and two color frames, then the two-byte frame alone, three sends 8 s apart): `01 01` changed
@@ -366,10 +352,15 @@ Beshelmek/govee_ble_lights and wez/govee2mqtt, and egold555/Govee-Reverse-Engine
   then off. So `00 00` is the center-off form without a baseline. From an off state, alternating `00 00` and
   `01 01` 4 s apart (3 rounds) made the center blink off and on every few seconds, which fits `01 01` = center on;
   the on and off phases were not each confirmed separately. Only L1 was tried.
-- **DIY ring effects (`33 50`).** The 7.2.30 app has no such frame: its DIY frames use commands 3, 4, 9 and `0x57`,
-  and the `KmpSubEffect*` classes the payload comments cite do not exist in that tree. The only source for `33 50` is
-  steinseifers, who cite app 7.3.15 and report no visible change on their units. That agrees with what was observed
-  here.
+- **No fade command.** Brightness, power, color and temperature frames carry no duration in the shared code of the app
+  (7.2.30), and the app does not offer its "gradual" setting for the H601E. The H601E's own screen is a separately
+  downloaded module that was not read. The app's sleep and wake-up timers (`33 11`, `33 12`) seem to dim on the lamp,
+  in whole minutes; **unverified** on the H601E. Over Matter the lamps did not fade either (reported by the owner).
+- **DIY ring effects (`33 50`).** Not sent by this code. The 7.2.30 app has no such frame: its DIY frames use commands
+  3, 4, 9 and `0x57`. The only source is steinseifers, who cite app 7.3.15 and report no visible change on their units.
+  **Observed on L2** (by eye, 5 identical cycles of whole-lamp green, breathe blue, whole-lamp red): the ring showed no
+  blue and no breathing, only green and red, and the lamp still answered a power read. Only breathe was tried in this
+  run; earlier runs found the same for the other DIY effects.
 - **Ring color through a segment mask.** The app's night-mode color path sends command `0x05`, sub-mode `0x15`, with
   a seven-flag mask (six ring segments on, center off). Consistent with the `RING` mask above; bit packing not read.
 - **Scene data license.** No Govee terms covering reuse of the scene library were found.
@@ -386,22 +377,3 @@ Top view, as the project's notes use it: `L4 L3 / L1 L2`. The package holds no l
 names live in the user's lamp file (see `README.md`).
 **Unverified:** the numbering of ring segments 0..5 (clockwise seen from below) on each lamp. The lamps are not
 aligned, so segment 0 need not sit at the same physical spot on each.
-
-## Layers
-
-Imports point one way: a module imports only modules in a strictly lower layer. `tests/test_architecture.py`
-checks this from the syntax trees, along with the confinement of third-party imports.
-
-| Layer | Modules | Holds |
-| --- | --- | --- |
-| 0 | `errors`, `values` | exception types; validated values |
-| 1 | `protocol`, `config`, `speed`, `wire` | frame layout, checksum, AES/RC4, handshake, multi-packet framing; the lamp file and socket path; speed config; the socket messages |
-| 2 | `frames`, `session`, `arguments`, `client` | typed commands to frames and reply readers; correlation, handshake and heartbeat on a connected transport; argparse types; the CLI's side of the server socket |
-| 3 | `scenes`, `connector` | library model and loading; connect, disconnect, the connect lock and discovery |
-| 4 | `programs`, `pool` | command sequences, read-back and pacing; lamp sessions that stay open between commands |
-| 5 | `looks`, `runner`, `commands` | brightness and color as one look, and fades between looks; one program on several lamps; one result per lamp; the failure text; the argument parser and the command it builds |
-| 6 | `console` | per-lamp output, logging and discovery naming |
-| 7 | `cli`, `diag`, `server` | the control CLI; hardware diagnostics; the lamp server |
-
-Only `session` and `connector` import bleak. Only `protocol` imports Crypto. `programs` imports from `protocol`
-only the reply type. `config` and `arguments` reach neither the wire layers nor bleak, directly or transitively.

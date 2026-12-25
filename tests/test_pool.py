@@ -176,6 +176,63 @@ class LinkLost(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((lamp.connects, lamp.disconnects), (1, 0))
         await pool.close()
 
+    async def test_a_link_reported_lost_during_the_handshake_fails_the_open_at_once(self) -> None:
+        lamp = FakeLamp(answer_hs1=False)
+        pool = _pool({L1.address: lamp}, handshake_timeout=5.0)
+        opening = asyncio.create_task(pool.open(L1.address, "L1"))
+        await asyncio.sleep(0.01)
+        lost = ConnectionError("the link dropped")
+        pool.link_lost(L1.address, lost)
+        with self.assertRaises(ConnectionError) as raised:
+            await asyncio.wait_for(opening, 1)
+        self.assertIs(raised.exception, lost)
+        self.assertEqual((lamp.connects, lamp.disconnects), (1, 1))
+        lamp.answer_hs1 = True
+        async with pool.session(L1.address, "L1"):
+            pass
+        self.assertEqual(lamp.connects, 2)
+        await pool.close()
+
+
+class _SlowDisconnectLamp(FakeLamp):
+    """Holds each disconnect until released, as BlueZ does for seconds."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.disconnecting = asyncio.Event()
+        self.release_disconnect = asyncio.Event()
+
+    async def disconnect(self) -> object:
+        self.disconnecting.set()
+        await self.release_disconnect.wait()
+        return await super().disconnect()
+
+
+class CancelledDisconnect(unittest.IsolatedAsyncioTestCase):
+    async def test_a_command_cancelled_while_disconnecting_holds_the_lamp_until_the_link_is_gone(self) -> None:
+        lamp = _SlowDisconnectLamp()
+        pool = _pool({L1.address: lamp})
+
+        async def command() -> None:
+            async with pool.session(L1.address, "L1"):
+                raise OSError("link lost")
+
+        running = asyncio.create_task(command())
+        await asyncio.wait_for(lamp.disconnecting.wait(), 1)
+        queued = asyncio.create_task(pool.open(L1.address, "L1"))
+        for _ in range(2):  # an impatient caller may cancel again
+            running.cancel()
+            await asyncio.sleep(0.01)
+        self.assertFalse(running.done())
+        self.assertFalse(queued.done())
+        lamp.release_disconnect.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await running
+        await asyncio.wait_for(queued, 1)
+        self.assertEqual((lamp.connects, lamp.disconnects), (2, 1))
+        await pool.close()
+        self.assertFalse(lamp.connected)
+
 
 class Release(unittest.IsolatedAsyncioTestCase):
     async def test_release_closes_only_that_lamp_and_a_later_command_reconnects_it(self) -> None:

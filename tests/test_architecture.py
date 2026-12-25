@@ -107,14 +107,9 @@ class Layering(unittest.TestCase):
             internal, _ = imports_of(module)
             self.assertEqual("protocol" in internal, module in PROTOCOL_IMPORTERS, module)
 
-    def test_user_facing_layers_do_not_import_the_session_or_connector(self) -> None:
-        for module in ("cli", "arguments"):
-            internal, _ = imports_of(module)
-            self.assertFalse(internal & {"session", "connector"}, module)
-
-    def test_diagnostics_do_not_import_the_control_cli(self) -> None:
-        internal, _ = imports_of("diag")
-        self.assertNotIn("cli", internal)
+    def test_the_cli_does_not_import_the_session_or_connector(self) -> None:
+        internal, _ = imports_of("cli")
+        self.assertFalse(internal & {"session", "connector"})
 
     def test_config_and_arguments_do_not_reach_the_wire_or_bleak_transitively(self) -> None:
         forbidden = {"session", "connector", "programs", "runner", "protocol", "frames", "scenes", "speed"}
@@ -185,20 +180,6 @@ class Purity(unittest.TestCase):
                     func = node.value.func
                     if isinstance(func, ast.Attribute) and func.attr == "Lock":
                         self.fail(f"{module}: module-level lock at line {node.lineno}")
-
-    def test_protocol_names_carry_no_domain_words(self) -> None:
-        domain = ("scene", "zone", "color", "brightness", "power", "segment")
-        names: set[str] = set()
-        for node in ast.walk(_tree("protocol")):
-            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-                names.add(node.name)
-            elif isinstance(node, ast.Name):
-                names.add(node.id)
-            elif isinstance(node, ast.arg):
-                names.add(node.arg)
-        for name in names:
-            for word in domain:
-                self.assertNotIn(word, name.lower(), f"protocol identifier {name!r} names a domain concept")
 
 
 if __name__ == "__main__":

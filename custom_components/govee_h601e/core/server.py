@@ -155,7 +155,7 @@ def _prepare_directory(directory: Path) -> None:
     """Create the socket's directory when it is missing, then refuse one that is not a real directory of this user's
     with mode 0700: another user could otherwise reach the socket or replace it. Raises ServerError."""
     try:
-        directory.mkdir(mode=DIRECTORY_MODE, exist_ok=True)
+        directory.mkdir(mode=DIRECTORY_MODE, parents=True, exist_ok=True)
         status = directory.lstat()
     except OSError as exc:
         raise ServerError(f"cannot use the socket directory {directory}: {exc.strerror or exc}") from exc

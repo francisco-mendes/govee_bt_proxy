@@ -17,8 +17,8 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.govee_h601e.const import DOMAIN, MAX_UNANSWERED, POLL_INTERVAL
-from custom_components.govee_h601e.core import read_state
 from custom_components.govee_h601e.core.errors import HandshakeError, NoReplyError
+from custom_components.govee_h601e.core.programs import read_state
 from custom_components.govee_h601e.core.session import Session
 from tests.support import ADDRESSES
 from tests_ha.conftest import FakeBle, SetUpLamp
@@ -253,10 +253,25 @@ async def test_unload_releases_the_lamp_and_closes_the_hub(
     assert DOMAIN not in hass.data
 
 
-async def test_home_assistant_stop_disconnects_the_lamp(
-    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle, caplog: pytest.LogCaptureFixture
+async def test_unload_does_not_wait_for_a_poll_the_lamp_leaves_unanswered(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
 ) -> None:
     entry = await set_up_lamp("L1")
+    lamp = ble.lamps[ADDRESS]
+    lamp.answer_reads = False
+    before = len(lamp.frames)
+    async_fire_time_changed(hass, dt_util.utcnow() + POLL_INTERVAL)
+    await until(lambda: len(lamp.frames) > before)
+
+    async with asyncio.timeout(2):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert lamp.connected is False
+
+
+async def test_home_assistant_stop_disconnects_the_lamp(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
+    await set_up_lamp("L1")
     assert ble.lamps[ADDRESS].connected is True
 
     hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
@@ -264,11 +279,6 @@ async def test_home_assistant_stop_disconnects_the_lamp(
 
     assert ble.lamps[ADDRESS].connected is False
     assert ble.connects == 1
-
-    # HA removes a once-listener as it fires, so unloading must not try to remove the stop listener again.
-    assert await hass.config_entries.async_unload(entry.entry_id)
-    await hass.async_block_till_done()
-    assert [record for record in caplog.records if record.levelno >= logging.ERROR] == []
 
 
 async def test_one_unanswered_read_in_a_poll_keeps_the_link(

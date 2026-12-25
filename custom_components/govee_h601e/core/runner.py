@@ -6,8 +6,8 @@ reported against its lamp, with its type, and logged with its traceback at DEBUG
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from collections.abc import Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -26,10 +26,6 @@ class SessionOpener(Protocol):
     """Opens an open Session for a lamp target, for the duration of an `async with`. Connector satisfies it."""
 
     def session(self, target: Target, name: str | None = None) -> AbstractAsyncContextManager[Session]: ...
-
-
-class LampOpenError(H601EError):
-    """A lamp could not be connected or started. The message names the lamp."""
 
 
 def failure_reason(error: BaseException) -> str:
@@ -75,22 +71,3 @@ async def run_on_lights(
     """Run `program` on every light concurrently. One lamp's failure never affects another's result."""
     source = Connector() if opener is None else opener
     return tuple(await asyncio.gather(*(_run_one(source, light, program) for light in lights)))
-
-
-@asynccontextmanager
-async def open_sessions(
-    lights: Sequence[Light], opener: SessionOpener | None = None
-) -> AsyncIterator[dict[str, Session]]:
-    """Open a session per light, keyed by light name. All of them are closed on exit, even on error.
-
-    A lamp that cannot be opened raises LampOpenError naming it; the sessions already open are closed first.
-    """
-    source = Connector() if opener is None else opener
-    async with AsyncExitStack() as stack:
-        sessions: dict[str, Session] = {}
-        for light in lights:
-            try:
-                sessions[light.name] = await stack.enter_async_context(source.session(light.address, light.name))
-            except Exception as exc:
-                raise LampOpenError(f"{light.name}: {failure_reason(exc)}") from exc
-        yield sessions

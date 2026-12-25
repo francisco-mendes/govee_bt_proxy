@@ -14,7 +14,6 @@ be read or is not a valid lamp table raises ConfigError. Imports nothing above `
 
 import os
 import re
-import tempfile
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -119,13 +118,14 @@ def config_path(environ: Mapping[str, str] | None = None) -> Path:
 
 
 def socket_path(environ: Mapping[str, str] | None = None) -> Path:
-    """Where the lamp server listens. XDG_RUNTIME_DIR when it is an absolute path, otherwise a per-user directory in
-    the temporary directory. The directory is not created here: the lamp server checks it before listening."""
+    """Where the lamp server listens: in XDG_RUNTIME_DIR when it is an absolute path, otherwise in a directory of its
+    own in the user's home, where no other user can create it first. The directory is not created here: the lamp server
+    creates it when it is missing and checks it before listening."""
     env = os.environ if environ is None else environ
     runtime = env.get("XDG_RUNTIME_DIR", "")
     if runtime and os.path.isabs(runtime):
         return Path(runtime) / f"{CONFIG_DIR_NAME}.sock"
-    return Path(tempfile.gettempdir()) / f"{CONFIG_DIR_NAME}-{os.getuid()}" / f"{CONFIG_DIR_NAME}.sock"
+    return Path.home() / ".cache" / CONFIG_DIR_NAME / f"{CONFIG_DIR_NAME}.sock"
 
 
 def load_lamp_table(path: Path | None = None) -> LampTable:

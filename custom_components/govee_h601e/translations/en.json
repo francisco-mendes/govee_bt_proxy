@@ -16,7 +16,7 @@
     },
     "abort": {
       "already_configured": "This lamp is already set up.",
-      "no_devices_found": "No Govee H601E lamps are in range. Power the lamp on and try again.",
+      "no_devices_found": "No Govee H601E lamps that still need setup are in range. Power the lamp on and try again.",
       "lamp_not_found": "The lamp is no longer in range. Power the lamp on and try again."
     }
   },

@@ -14,10 +14,11 @@ from govee_h601e.config import (
     load_lamp_table,
     parse_lamp_table,
     resolve_light,
+    socket_path,
 )
 from govee_h601e.errors import ConfigError
 
-TWO_LAMPS = '[lights]\nL1 = "AA:00:00:00:00:01"\nkitchen = "AA:00:00:00:00:02"\n'
+TWO_LAMPS = '[lights]\nL1 = "AA:00:00:00:00:01"\nkitchen = "aa:00:00:00:00:02"\n'
 
 
 class Parsing(unittest.TestCase):
@@ -47,7 +48,7 @@ class Parsing(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "lamp name L1 is listed twice"):
             parse_lamp_table('[lights]\nL1 = "AA:00:00:00:00:01"\nl1 = "AA:00:00:00:00:02"\n')
         with self.assertRaisesRegex(ConfigError, "device address AA:00:00:00:00:01 is listed twice"):
-            parse_lamp_table('[lights]\nL1 = "AA:00:00:00:00:01"\nL2 = "AA:00:00:00:00:01"\n')
+            parse_lamp_table('[lights]\nL1 = "AA:00:00:00:00:01"\nL2 = "aa:00:00:00:00:01"\n')
 
     def test_unknown_sections_are_refused(self) -> None:
         with self.assertRaisesRegex(ConfigError, "unknown section extra"):
@@ -79,6 +80,15 @@ class Location(unittest.TestCase):
     def test_without_xdg_the_home_config_directory_is_used(self) -> None:
         self.assertEqual(config_path({}), Path.home() / ".config" / "govee-h601e" / "lights.toml")
 
+    def test_the_socket_is_in_an_absolute_xdg_runtime_dir(self) -> None:
+        self.assertEqual(socket_path({"XDG_RUNTIME_DIR": "/run/user/1"}), Path("/run/user/1/govee-h601e.sock"))
+
+    def test_without_a_usable_xdg_runtime_dir_the_socket_is_in_the_home_directory(self) -> None:
+        want = Path.home() / ".cache" / "govee-h601e" / "govee-h601e.sock"
+        for environ in ({}, {"XDG_RUNTIME_DIR": ""}, {"XDG_RUNTIME_DIR": "relative/dir"}):
+            with self.subTest(environ=environ):
+                self.assertEqual(socket_path(environ), want)
+
 
 class Loading(unittest.TestCase):
     def test_a_missing_file_names_no_lamps(self) -> None:
@@ -108,8 +118,8 @@ class Resolution(unittest.TestCase):
         self.assertEqual(resolve_light("KITCHEN", self.table), self.table.lights[1])
 
     def test_a_known_address_is_named_from_the_table(self) -> None:
-        self.assertEqual(resolve_light("AA:00:00:00:00:02", self.table).name, "kitchen")
-        self.assertEqual(light_for_address("AA:00:00:00:00:01", self.table).name, "L1")
+        self.assertEqual(resolve_light("aa:00:00:00:00:02", self.table).name, "kitchen")
+        self.assertEqual(light_for_address("aa:00:00:00:00:01", self.table).name, "L1")
 
     def test_an_unknown_address_is_named_by_itself(self) -> None:
         self.assertEqual(light_for_address("de:ad:be:ef:00:01", self.table), Light("DE:AD:BE:EF:00:01", "DE:AD:BE:EF:00:01"))

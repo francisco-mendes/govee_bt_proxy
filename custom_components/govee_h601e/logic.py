@@ -1,7 +1,7 @@
 """Decisions the Home Assistant entities make, kept free of Home Assistant so they can be tested directly.
 
-Nothing here talks to a lamp. It maps what the library reports (LampState, ModeState) onto what the light shows,
-chooses which scene a speed change replays, and says which zone a command leaves behind.
+Nothing here talks to a lamp. It maps what the library reports (LampState, ModeState) onto what the light shows, and
+says which zone a command leaves behind.
 """
 
 from collections import Counter
@@ -17,12 +17,12 @@ from .core.values import KELVIN_MAX, KELVIN_MIN, Kelvin, Percent, Rgb, SceneCode
 
 HA_BRIGHTNESS_MAX = 255
 
-WholeLampCommand = Literal["brightness", "color", "temperature", "scene"]
+WholeLampCommand = Literal["temperature", "scene"]
 
 
 @dataclass(frozen=True)
 class SceneIndex:
-    """The scenes the light offers as effects: every library scene with a known sender.
+    """The scenes the light offers as effects: every library scene.
 
     `by_name` keeps the library order. A label shared by several scenes is disambiguated with its category, then
     with its code, so every effect name is unique and the same for the same library on every start.
@@ -40,12 +40,11 @@ class SceneIndex:
 
 
 def build_scene_index(library: Sequence[Scene]) -> SceneIndex:
-    senders = [scene for scene in library if scene.has_sender]
-    labels = [" ".join(scene.label.split()) for scene in senders]
+    labels = [" ".join(scene.label.split()) for scene in library]
     label_counts = Counter(labels)
     by_name: dict[str, Scene] = {}
     names_by_code: dict[SceneCode, str] = {}
-    for scene, label in zip(senders, labels):
+    for scene, label in zip(library, labels):
         name = label
         if label_counts[label] > 1:
             name = f"{label} ({scene.category}, {scene.code.value:04X})"
@@ -54,20 +53,6 @@ def build_scene_index(library: Sequence[Scene]) -> SceneIndex:
         by_name[name] = scene
         names_by_code[scene.code] = name
     return SceneIndex(by_name, names_by_code)
-
-
-def speed_replay_scene(state: LampState, index: SceneIndex) -> Scene | None:
-    """The scene a speed change replays: the scene the lamp is playing, when its speed is adjustable.
-
-    None means the speed change sends nothing: the lamp is off (a replay would turn it on), its mode is unknown, it is
-    in a color mode, plays an unknown scene, or plays a scene without speed.
-    """
-    if not state.power or state.mode is None:
-        return None
-    scene = index.scene_for(state.mode)
-    if scene is None or not scene.speed_usable:
-        return None
-    return scene
 
 
 def scene_speed(scene: Scene, speed: SpeedLevel) -> SpeedLevel | None:
@@ -126,15 +111,6 @@ def kelvin_from_ha(kelvin: int) -> Kelvin:
     return Kelvin(max(KELVIN_MIN, min(KELVIN_MAX, kelvin)))
 
 
-@dataclass(frozen=True)
-class Actual:
-    """What the lamp really does while that differs from the light shown: during a fade, after one was cut short, and
-    after a fade to off, which leaves the lamp dimmed."""
-
-    lit: bool
-    look: Look
-
-
 def look_of(light: LightView) -> Look:
     mode = light.rgb if light.kelvin is None else kelvin_from_ha(light.kelvin)
     return Look(percent_from_ha(light.brightness), None if light.effect is not None else mode)
@@ -156,6 +132,6 @@ def light_showing(look: Look, previous: LightView) -> LightView:
 def zone_after(command: WholeLampCommand, zone: ZoneState | None) -> ZoneState | None:
     if command == "scene":
         return ZoneState(center=True, ring=True)
-    if command == "temperature" and zone == ZoneState(center=False, ring=True):
+    if zone == ZoneState(center=False, ring=True):
         return ZoneState(center=True, ring=False)
     return zone

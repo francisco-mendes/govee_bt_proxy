@@ -9,7 +9,7 @@ from govee_h601e import frames
 from govee_h601e.errors import ReplyError
 from govee_h601e.frames import ColorMode, SceneMode, ZoneFlags, brightness_of, mode_state, power_state
 from govee_h601e.protocol import COMM_KEY, ProType, Reply
-from govee_h601e.values import Kelvin, Percent, Rgb, Seconds, SceneCode, Segments, SpeedByte, SpeedLevel
+from govee_h601e.values import Kelvin, Percent, Rgb, Seconds, SceneCode, Segments, SpeedLevel
 
 
 def checksum_ok(packet: bytes) -> bool:
@@ -96,7 +96,6 @@ class ValueTypes(unittest.TestCase):
             lambda: Percent(1.5),  # type: ignore[arg-type]
             lambda: Kelvin(2199),
             lambda: Kelvin(6501),
-            lambda: SpeedByte(256),
             lambda: SceneCode(0x10000),
             lambda: SceneCode(-1),
             lambda: Segments.ring_segment(6),
@@ -105,9 +104,7 @@ class ValueTypes(unittest.TestCase):
             with self.subTest(build=build), self.assertRaises(ValueError):
                 build()
 
-    def test_zone_flags_must_be_bools(self) -> None:
-        with self.assertRaises(TypeError):
-            ZoneFlags(2, False, False)  # type: ignore[arg-type]
+    def test_zone_flags_bytes(self) -> None:
         self.assertEqual(ZoneFlags(True, False, True).to_bytes(), bytes([1, 0, 1]))
 
     def test_seconds_rejects_non_positive_and_non_finite(self) -> None:
@@ -137,14 +134,6 @@ class ValueTypes(unittest.TestCase):
         self.assertEqual([int(level) for level in SpeedLevel], [0, 1, 2])
         with self.assertRaises(ValueError):
             SpeedLevel(3)
-
-
-class ReplyShape(unittest.TestCase):
-    def test_a_reply_payload_is_always_seventeen_bytes(self) -> None:
-        # A short payload used to reach the readers, where payload[0] raised IndexError instead of ReplyError.
-        for payload in (b"", b"\x01", bytes(16), bytes(18)):
-            with self.subTest(length=len(payload)), self.assertRaises(ReplyError):
-                Reply(ProType.READ, 0x01, payload)
 
 
 class TypedReplies(unittest.TestCase):

@@ -10,11 +10,10 @@ import unittest
 import support  # noqa: F401  (sets up the import path)
 from golden_data import GOLDEN
 from govee_h601e import frames, protocol, scenes
-from govee_h601e.frames import RingEffect
 from govee_h601e.protocol import COMM_KEY, ProType
 from govee_h601e.scenes import bundled_library
 from govee_h601e.speed import apply_speed_v5
-from govee_h601e.values import DEFAULT_SPEED_BYTE, Kelvin, Percent, Rgb, SceneCode, Segments, SpeedByte, SpeedLevel, ZoneState
+from govee_h601e.values import Kelvin, Percent, Rgb, SceneCode, Segments, SpeedLevel, ZoneState
 
 
 def hx(data: bytes) -> str:
@@ -58,26 +57,6 @@ class GoldenFrames(unittest.TestCase):
     def test_temperature_whole_lamp(self) -> None:
         for kelvin, want in GOLDEN["temp"].items():
             self.assertEqual(hx(frames.temperature(Kelvin(int(kelvin)))), want, kelvin)
-
-    def test_solid_ignores_speed_and_matches_the_default(self) -> None:
-        for key, want in GOLDEN["fx"].items():
-            name, color, _speed_text = key.split("|")
-            if name != "solid":
-                continue
-            self.assertEqual(hx(frames.solid(_rgb(color))), want, key)
-            self.assertEqual(want, GOLDEN["fx"][f"solid|{color}|None"], key)
-
-    def test_ring_effects(self) -> None:
-        checked = 0
-        for key, want in GOLDEN["fx"].items():
-            name, color, speed_text = key.split("|")
-            if name == "solid":
-                continue
-            speed = DEFAULT_SPEED_BYTE if speed_text == "None" else SpeedByte(int(speed_text))
-            got = frames.ring_effect(RingEffect(name), _rgb(color), speed)
-            self.assertEqual(hx(got), want, key)
-            checked += 1
-        self.assertEqual(checked, 36)
 
     def test_zone_flag_frames_and_power_off(self) -> None:
         for key, want in GOLDEN["zone_frames"].items():
