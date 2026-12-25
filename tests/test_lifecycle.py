@@ -20,9 +20,8 @@ from custom_components.govee_h601e.const import DOMAIN, MAX_UNANSWERED, POLL_INT
 from custom_components.govee_h601e.core.errors import HandshakeError, NoReplyError
 from custom_components.govee_h601e.core.programs import read_state
 from custom_components.govee_h601e.core.session import Session
-from tests.support import ADDRESSES
-from tests_ha.conftest import FakeBle, SetUpLamp
-from tests_ha.helpers import entity_id, until
+from tests.conftest import SetUpLamp
+from tests.support import ADDRESSES, FakeBle, entity_id, until
 
 ADDRESS = ADDRESSES["L1"]
 OTHER = ADDRESSES["L2"]
@@ -263,7 +262,7 @@ async def test_unload_does_not_wait_for_a_poll_the_lamp_leaves_unanswered(
     async_fire_time_changed(hass, dt_util.utcnow() + POLL_INTERVAL)
     await until(lambda: len(lamp.frames) > before)
 
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(1):
         assert await hass.config_entries.async_unload(entry.entry_id)
     assert lamp.connected is False
 
@@ -348,7 +347,6 @@ async def test_unanswered_polls_keep_the_link_until_several_in_a_row(
     assert ble.connects == 2
     assert False in seen
     assert lamp.available
-
 
 
 async def test_a_link_known_down_without_a_disconnect_event_is_replaced_once(

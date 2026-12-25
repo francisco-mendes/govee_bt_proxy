@@ -1,27 +1,16 @@
 """Typed commands to wire frames, and typed readers for the lamp's answers. Pure: no Bluetooth, timing or sessions.
 
-Builders take validated values and return one sealed plaintext frame, or the frame list of a command. Encryption
-happens in the session layer. Readers decode the answer to a read. Which of them a program may rely on is decided
-in programs.py and recorded in PROTOCOL.md.
+Builders return one sealed plaintext frame. Encryption happens in the session layer.
 """
 
 import enum
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
-from types import MappingProxyType
 
 from .errors import ReplyError
 from .protocol import ProType, Reply, frame
-from .values import (
-    KELVIN_MAX,
-    Kelvin,
-    Percent,
-    Rgb,
-    SceneCode,
-    Segments,
-    ZoneState,
-)
+from .values import KELVIN_MAX, Kelvin, Percent, Rgb, SceneCode, ZoneState
 
 
 class Command(enum.IntEnum):
@@ -38,60 +27,41 @@ class SubMode(enum.IntEnum):
     COLOR = 0x15
 
 
-@dataclass(frozen=True)
-class ZoneFlags:
-    """Payload of a ZONE command: three flags, sent as the bytes 0 or 1 in positional order.
+# The lamp applies zone flags relative to the previous zone frame, so every zone is reached from the baseline, which
+# lights both. No read reports the zone.
+_ZONE_FLAGS = {
+    ZoneState.BOTH: b"\x01\x01\x01",
+    ZoneState.CENTER: b"\x01\x00\x00",
+    ZoneState.RING: b"\x00\x00\x01",
+}
 
-    The lamp applies them relative to the previous zone frame, so every zone change starts from ZONE_BASELINE.
-    What each triple lights from the baseline is recorded in PROTOCOL.md. No read reports the zone state.
-    """
-
-    flag0: bool
-    flag1: bool
-    flag2: bool
-
-    def to_bytes(self) -> bytes:
-        return bytes((int(self.flag0), int(self.flag1), int(self.flag2)))
-
-
-# Flags are relative to the previous zone frame. A state is therefore always reached from ZONE_BASELINE.
-ZONE_BASELINE = ZoneFlags(True, True, True)
-ZONE_FLAGS: Mapping[ZoneState, ZoneFlags] = MappingProxyType(
-    {
-        ZoneState(center=True, ring=True): ZoneFlags(True, True, True),
-        ZoneState(center=True, ring=False): ZoneFlags(True, False, False),
-        ZoneState(center=False, ring=True): ZoneFlags(False, False, True),
-    }
-)
-
-COLOR_TYPE = 0x01  # second payload byte of a color MODE command
-COLOR_PADDING = bytes(5)  # unused bytes between the color and the segment mask
-WHITE = Rgb(255, 255, 255)
-KELVIN_STEP = 100
-POWER_ON = b"\x01"
-POWER_OFF = b"\x00"
-
+_COLOR_TYPE = 0x01  # second payload byte of a color MODE command
+_COLOR_PADDING = bytes(5)  # unused bytes between the color and the segment mask
+# Little-endian bit mask of the light segments: bits 0..5 are the ring, bits 6..13 the center. This is all of them.
+# A temperature sent with the mask FF FF FF whitened only the center.
+_ALL_SEGMENTS = b"\xff\x3f\x00"
+_WHITE = Rgb(255, 255, 255)
+_KELVIN_STEP = 100
 _WARM_HUE = 0.08
 _WARM_SATURATION_SPAN = 0.6
 
 
 def power(on: bool) -> bytes:
-    return frame(ProType.WRITE, Command.POWER, POWER_ON if on else POWER_OFF)
+    return frame(ProType.WRITE, Command.POWER, bytes((on,)))
 
 
 def brightness(percent: Percent) -> bytes:
     return frame(ProType.WRITE, Command.BRIGHTNESS, bytes((percent.value,)))
 
 
-def color(rgb: Rgb, segments: Segments = Segments.ALL) -> bytes:
-    """Color on `segments`. Raises ValueError for the empty set of segments."""
-    payload = bytes((SubMode.COLOR, COLOR_TYPE)) + rgb.to_bytes() + COLOR_PADDING + segments.mask_bytes()
+def color(rgb: Rgb) -> bytes:
+    payload = bytes((SubMode.COLOR, _COLOR_TYPE)) + rgb.to_bytes() + _COLOR_PADDING + _ALL_SEGMENTS
     return frame(ProType.WRITE, Command.MODE, payload)
 
 
 def rounded_kelvin(kelvin: Kelvin) -> Kelvin:
-    """The temperature a temperature frame carries: `kelvin` rounded to KELVIN_STEP."""
-    return Kelvin(round(kelvin.value / KELVIN_STEP) * KELVIN_STEP)
+    """The temperature a temperature frame carries: `kelvin` rounded to the lamp's step."""
+    return Kelvin(round(kelvin.value / _KELVIN_STEP) * _KELVIN_STEP)
 
 
 def warm_rgb(kelvin: Kelvin) -> Rgb:
@@ -100,38 +70,23 @@ def warm_rgb(kelvin: Kelvin) -> Rgb:
     return Rgb.from_hsv(_WARM_HUE, saturation, 1)
 
 
-def temperature(kelvin: Kelvin, segments: Segments = Segments.ALL) -> bytes:
-    """White at `kelvin` on `segments`. Raises ValueError for the empty set of segments.
-
-    Observed: the ALL mask whitened both zones (L1); the mask FF FF FF whitened only the center (L2, L4)."""
-    mask = segments.mask_bytes()
+def temperature(kelvin: Kelvin) -> bytes:
     payload = (
-        bytes((SubMode.COLOR, COLOR_TYPE))
-        + WHITE.to_bytes()
+        bytes((SubMode.COLOR, _COLOR_TYPE))
+        + _WHITE.to_bytes()
         + rounded_kelvin(kelvin).value.to_bytes(2, "big")
         + warm_rgb(kelvin).to_bytes()
-        + mask
+        + _ALL_SEGMENTS
     )
     return frame(ProType.WRITE, Command.MODE, payload)
 
 
-def zone_flags_frame(flags: ZoneFlags) -> bytes:
-    return frame(ProType.WRITE, Command.ZONE, flags.to_bytes())
+def zone(state: ZoneState) -> bytes:
+    return frame(ProType.WRITE, Command.ZONE, _ZONE_FLAGS[state])
 
 
 def zone_baseline() -> bytes:
-    return zone_flags_frame(ZONE_BASELINE)
-
-
-def zone_flag_frames(state: ZoneState) -> tuple[bytes, bytes]:
-    """Baseline frame and the flags frame for `state`, in send order. Only meaningful while the lamp is powered on.
-
-    Raises ValueError for the both-off state, which is a power-off rather than a flag sequence.
-    """
-    flags = ZONE_FLAGS.get(state)
-    if flags is None:
-        raise ValueError(f"no zone flags are known for center={state.center} ring={state.ring}")
-    return (zone_baseline(), zone_flags_frame(flags))
+    return zone(ZoneState.BOTH)
 
 
 def read(cmd: Command) -> bytes:
@@ -143,7 +98,7 @@ def heartbeat() -> bytes:
 
 
 def scene_select(code: SceneCode) -> bytes:
-    return frame(ProType.WRITE, Command.MODE, bytes((SubMode.SCENE, code.value & 0xFF, code.value >> 8, 0, 0)))
+    return frame(ProType.WRITE, Command.MODE, bytes((SubMode.SCENE,)) + code.value.to_bytes(2, "little"))
 
 
 def _reader[T](decode: Callable[[Reply], T]) -> Callable[[Reply], T]:
@@ -183,8 +138,8 @@ def brightness_of(reply: Reply) -> Percent:
 class ColorMode:
     """The lamp reports color submode. `kelvin` is None when the reply's temperature field is zero.
 
-    Observed on L2: a zero field after ALL and RING colors, the kelvin of the last temperature frame after a
-    temperature. The reply carries no RGB, so it cannot tell one color from another.
+    The field is zero after a color, and the kelvin of the last temperature frame after a temperature. The reply
+    carries no RGB, so it cannot tell one color from another.
     """
 
     kelvin: Kelvin | None
@@ -192,7 +147,7 @@ class ColorMode:
 
 @dataclass(frozen=True)
 class SceneMode:
-    """The lamp reports scene submode with the code of the scene it last selected (observed on L2)."""
+    """The lamp reports scene submode with the code of the scene it last selected."""
 
     code: SceneCode
 

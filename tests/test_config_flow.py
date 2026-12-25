@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_IGNORE, SOURCE_USER
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant
@@ -11,6 +12,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.govee_h601e.const import DOMAIN
 from tests.support import ADDRESSES
+
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 LAMP = SimpleNamespace(address=ADDRESSES["L1"], name="GVH601E-1A2B")
 OTHER = SimpleNamespace(address=ADDRESSES["L2"], name="GVH601E-3C4D")

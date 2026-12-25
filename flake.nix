@@ -1,5 +1,5 @@
 {
-  description = "Development tools for govee-h601e";
+  description = "Python and uv for the Govee H601E integration";
 
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 

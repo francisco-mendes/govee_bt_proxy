@@ -55,11 +55,10 @@ def test_effect_names_collapse_whitespace() -> None:
 
 
 def test_zone_rule_for_whole_lamp_commands() -> None:
-    before = ZoneState(center=True, ring=False)
-    assert zone_after("scene", before) == ZoneState(center=True, ring=True)
-    assert zone_after("temperature", ZoneState(center=False, ring=True)) == ZoneState(center=True, ring=False)
-    assert zone_after("temperature", ZoneState(center=True, ring=True)) == ZoneState(center=True, ring=True)
-    assert zone_after("temperature", before) == before
+    assert zone_after("scene", ZoneState.CENTER) == ZoneState.BOTH
+    assert zone_after("temperature", ZoneState.RING) == ZoneState.CENTER
+    assert zone_after("temperature", ZoneState.BOTH) == ZoneState.BOTH
+    assert zone_after("temperature", ZoneState.CENTER) == ZoneState.CENTER
     assert zone_after("temperature", None) is None
 
 
@@ -69,5 +68,7 @@ def test_a_missing_mode_reply_keeps_the_previous_kelvin_and_effect() -> None:
     effect = LightView(on=True, brightness=255, rgb=Rgb(1, 2, 3), kelvin=None, effect=label)
 
     kept = light_view_from(LampState(False, Percent(50), None), temperature, INDEX)
-    assert kept == LightView(on=False, brightness=ha_brightness(Percent(50)), rgb=Rgb(1, 2, 3), kelvin=4000, effect=None)
+    assert kept == LightView(
+        on=False, brightness=ha_brightness(Percent(50)), rgb=Rgb(1, 2, 3), kelvin=4000, effect=None
+    )
     assert light_view_from(LampState(True, Percent(50), None), effect, INDEX).effect == label

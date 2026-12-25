@@ -1,6 +1,6 @@
 """Decisions the Home Assistant entities make, kept free of Home Assistant so they can be tested directly.
 
-Nothing here talks to a lamp. It maps what the library reports (LampState, ModeState) onto what the light shows, and
+Nothing here talks to a lamp. It maps what the lamp reports (LampState, ModeState) onto what the light shows, and
 says which zone a command leaves behind.
 """
 
@@ -9,11 +9,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from .core.frames import ColorMode, ModeState, SceneMode
+from .core.frames import ColorMode
 from .core.looks import Look
 from .core.programs import LampState
 from .core.scenes import Scene
-from .core.values import KELVIN_MAX, KELVIN_MIN, Kelvin, Percent, Rgb, SceneCode, SpeedLevel, ZoneState
+from .core.values import KELVIN_MAX, KELVIN_MIN, Kelvin, Percent, Rgb, SceneCode, ZoneState
 
 HA_BRIGHTNESS_MAX = 255
 
@@ -31,13 +31,6 @@ class SceneIndex:
     by_name: dict[str, Scene]
     names_by_code: dict[SceneCode, str]
 
-    def scene_for(self, mode: ModeState) -> Scene | None:
-        """The effect scene the lamp is playing, or None for a color mode or a code the library does not know."""
-        if not isinstance(mode, SceneMode):
-            return None
-        name = self.names_by_code.get(mode.code)
-        return None if name is None else self.by_name[name]
-
 
 def build_scene_index(library: Sequence[Scene]) -> SceneIndex:
     labels = [" ".join(scene.label.split()) for scene in library]
@@ -53,11 +46,6 @@ def build_scene_index(library: Sequence[Scene]) -> SceneIndex:
         by_name[name] = scene
         names_by_code[scene.code] = name
     return SceneIndex(by_name, names_by_code)
-
-
-def scene_speed(scene: Scene, speed: SpeedLevel) -> SpeedLevel | None:
-    """The speed an effect starts with: the speed select's value when the scene has speed, else None."""
-    return speed if scene.speed_usable else None
 
 
 @dataclass(frozen=True)
@@ -84,9 +72,8 @@ def light_view_from(state: LampState, previous: LightView, index: SceneIndex) ->
         kelvin = None if mode.kelvin is None else mode.kelvin.value
         effect = None
     elif mode is not None:
-        scene = index.scene_for(mode)
         kelvin = None
-        effect = None if scene is None else index.names_by_code[scene.code]
+        effect = index.names_by_code.get(mode.code)
     return LightView(
         on=state.power,
         brightness=ha_brightness(state.brightness),
@@ -131,7 +118,7 @@ def light_showing(look: Look, previous: LightView) -> LightView:
 # values; no zone frame is sent.
 def zone_after(command: WholeLampCommand, zone: ZoneState | None) -> ZoneState | None:
     if command == "scene":
-        return ZoneState(center=True, ring=True)
-    if zone == ZoneState(center=False, ring=True):
-        return ZoneState(center=True, ring=False)
+        return ZoneState.BOTH
+    if zone is ZoneState.RING:
+        return ZoneState.CENTER
     return zone

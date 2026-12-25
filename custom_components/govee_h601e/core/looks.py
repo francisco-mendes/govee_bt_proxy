@@ -12,11 +12,11 @@ from dataclasses import dataclass
 from .frames import brightness, color, rounded_kelvin, temperature, warm_rgb
 from .programs import FRAME_GAP, Check, color_check, confirm, temperature_check
 from .session import Session
-from .values import Kelvin, Percent, Rgb, Segments
+from .values import Kelvin, Percent, Rgb
 
 # Gap between the frames of one command. The Govee app leaves 20 ms between frames (PROTOCOL.md, "Research notes").
 WRITE_GAP = 0.02
-# Gap after each frame of a fade: at most 28 frames per second and lamp, the rate of the animations (ANIM_FRAME_GAP).
+# Gap after each frame of a fade: at most 28 frames per second and lamp.
 FADE_GAP = 0.035
 # The most time a fade makes up for when it takes over from one that was cut. Fades of a held button follow each other
 # more closely than this; without a limit, taking over from a very slow fade would skip the start of the new one.
@@ -45,7 +45,7 @@ def mode_frame(mode: Mode) -> bytes:
 
 
 def mode_check(mode: Mode) -> Check:
-    return temperature_check(mode) if isinstance(mode, Kelvin) else color_check(Segments.ALL)
+    return temperature_check(mode) if isinstance(mode, Kelvin) else color_check()
 
 
 def frames_between(old: Look, new: Look) -> list[bytes]:

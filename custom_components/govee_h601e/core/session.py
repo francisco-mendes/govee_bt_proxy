@@ -1,19 +1,19 @@
-"""One lamp's protocol conversation over an already-connected transport. Talks to a Transport; imports only bleak's error type.
+"""One lamp's protocol conversation over a connected client.
 
 A Session starts notifications, runs the handshake, keeps the heartbeat, writes encrypted frames and matches
-replies to requests by (proType, cmd). It moves frames and correlates replies; it never interprets a frame.
-It never connects or disconnects: the owner of the transport does that (see connector).
+replies to requests by (proType, cmd). It never connects or disconnects: the owner of the client does that (see pool).
 """
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, Self
+from typing import Any, Protocol
 
 from bleak.exc import BleakError
 
 from .errors import HandshakeError, NoReplyError, ReplyError
+from .frames import heartbeat
 from .protocol import (
     COMM_KEY,
     NOTIFY_UUID,
@@ -37,48 +37,25 @@ NotifyCallback = Callable[[Any, bytearray], None]
 
 @dataclass(frozen=True)
 class SessionTiming:
-    """Time bounds, in seconds, for one session. Passed explicitly; nothing reads them globally."""
+    """Time bounds, in seconds, for one session."""
 
-    handshake_timeout: float = 6.0
-    request_timeout: float = 2.0
+    handshake_timeout: float
+    request_timeout: float
     # A key whose request timed out is held back this long, so that its late reply is not taken by the
     # next request with the same key.
-    late_reply_window: float = 0.5
+    late_reply_window: float
     # Idle time after which the session writes a heartbeat.
     heartbeat_interval: float = 4.0
 
 
-class CharacteristicLike(Protocol):
-    @property
-    def uuid(self) -> str: ...
-
-    @property
-    def properties(self) -> Iterable[str]: ...
-
-
-class ServiceLike(Protocol):
-    @property
-    def uuid(self) -> str: ...
-
-    @property
-    def characteristics(self) -> Iterable[CharacteristicLike]: ...
-
-
-class Transport(Protocol):
-    """A connected GATT client, as far as a Session is concerned."""
-
-    @property
-    def services(self) -> Iterable[ServiceLike]: ...
+class Client(Protocol):
+    """A connected GATT client. A bleak client satisfies it."""
 
     async def start_notify(self, char_specifier: str, callback: NotifyCallback) -> None: ...
 
     async def stop_notify(self, char_specifier: str) -> None: ...
 
     async def write_gatt_char(self, char_specifier: str, data: bytes, response: bool = False) -> None: ...
-
-
-class Client(Transport, Protocol):
-    """A transport that the Connector can also disconnect. A bleak client satisfies it."""
 
     async def disconnect(self) -> object: ...
 
@@ -95,17 +72,15 @@ def _decode(raw: bytes, key: bytes) -> Reply | None:
 
 
 class Session:
-    """One lamp's conversation. Use `async with` or call open() and close(). Not reusable after close()."""
+    """One lamp's conversation, between open() and close(). Not reusable after close()."""
 
-    def __init__(self, transport: Transport, name: str, *, heartbeat: bytes, timing: SessionTiming) -> None:
-        self._transport = transport
+    def __init__(self, client: Client, name: str, timing: SessionTiming) -> None:
+        self._client = client
         self.name = name
-        self._heartbeat = heartbeat
-        self._heartbeat_key: ReplyKey = header(heartbeat)
+        self._heartbeat = heartbeat()
+        self._heartbeat_key: ReplyKey = header(self._heartbeat)
         self._timing = timing
-        self._opened = False
         self._notifying = False
-        self._closed = False
         self._key: bytes | None = None
         self._handshake_inbox: asyncio.Queue[bytes] | None = None
         self._opening: asyncio.Timeout | None = None  # set while open() waits on the lamp
@@ -122,7 +97,7 @@ class Session:
         return self._link_failure
 
     def fail_link(self, error: Exception) -> None:
-        """Record that the link is down: a write failed, or a transport's disconnect callback reported it. Later
+        """Record that the link is down: a write failed, or the client's disconnect callback reported it. Later
         writes raise `error`, the heartbeat stops, and an open() in progress and requests already waiting for a reply
         raise `error` at once. A failure recorded earlier is kept."""
         if self._link_failure is None:
@@ -134,27 +109,17 @@ class Session:
                 future.set_exception(error)
                 future.exception()  # mark it retrieved: a request still writing may never await this future
 
-    async def __aenter__(self) -> Self:
-        await self.open()
-        return self
-
-    async def __aexit__(self, *_exc: object) -> None:
-        await self.close()
-
     async def open(self) -> None:
-        """Start notifications, run the handshake and start the heartbeat. The transport must already be connected.
+        """Start notifications, run the handshake and start the heartbeat. The client must already be connected.
 
         Raises the link failure at once if fail_link() is called meanwhile.
         """
-        if self._opened:
-            raise RuntimeError(f"{self.name}: open() called twice")
-        self._opened = True
         try:
             self._handshake_inbox = asyncio.Queue()
             try:
                 # No limit of its own: fail_link() moves the deadline to now, which ends whatever wait is in progress.
                 async with asyncio.timeout(None) as self._opening:
-                    await self._transport.start_notify(NOTIFY_UUID, self._on_notify)
+                    await self._client.start_notify(NOTIFY_UUID, self._on_notify)
                     self._notifying = True
                     self._key = await self._handshake()
             except TimeoutError:
@@ -174,13 +139,10 @@ class Session:
             raise
 
     async def close(self) -> None:
-        """Stop the heartbeat and notifications. Idempotent. Does not disconnect: the owner of the transport does.
+        """Stop the heartbeat and notifications. Idempotent. Does not disconnect: the owner of the client does.
 
         A failure to stop notifications is logged, not raised, so that it cannot hide the error that closed the session.
         """
-        if self._closed:
-            return
-        self._closed = True
         self._key = None
         task, self._heartbeat_task = self._heartbeat_task, None
         if task is not None:
@@ -190,19 +152,21 @@ class Session:
             self._notifying = False
             if self._link_failure is None:  # on a link known to be down, stopping would only fail and be logged
                 try:
-                    await self._transport.stop_notify(NOTIFY_UUID)
+                    await self._client.stop_notify(NOTIFY_UUID)
                 except TRANSPORT_ERRORS as exc:
                     log.warning("%s: stopping notifications failed: %r", self.name, exc)
                     log.debug("%s: stopping notifications failure", self.name, exc_info=exc)
 
     async def send(self, frame: bytes) -> None:
         """Write one frame without waiting for an answer."""
-        await self._write(frame)
+        assert self._key is not None, "the session is not open"
+        await self._write_encrypted(encrypt(frame, self._key))
+        self._last_write = asyncio.get_running_loop().time()
 
     async def send_all(self, frames: Sequence[bytes], gap: float) -> None:
         """Write each frame, then pause `gap` seconds. Nothing waits for answers."""
         for frame in frames:
-            await self._write(frame)
+            await self.send(frame)
             await asyncio.sleep(gap)
 
     async def request(self, frame: bytes) -> Reply:
@@ -219,15 +183,13 @@ class Session:
         key = header(frame)
         limit = self._timing.request_timeout
         await self._wait_out_quarantine(key)
-        if key in self._pending:
-            raise RuntimeError(f"{self.name}: a request for {_describe(key)} is already pending")
         loop = asyncio.get_running_loop()
         future: asyncio.Future[Reply] = loop.create_future()
         self._pending[key] = future
         try:
             # The write is inside the deadline too: a write that never completes must not outlast the request.
             async with asyncio.timeout(limit) as deadline:
-                await self._write(frame)
+                await self.send(frame)
                 return await future
         except TimeoutError:
             if not deadline.expired():
@@ -244,9 +206,6 @@ class Session:
             if not future.done() or future.cancelled():
                 # No answer came and the lamp may still send one: the next request with this key waits the window out.
                 self._quarantine[key] = loop.time() + self._timing.late_reply_window
-
-    def gatt_services(self) -> Iterable[ServiceLike]:
-        return self._transport.services
 
     async def _handshake(self) -> bytes:
         """Run HS1 and HS2 and return the session key that HS1 carries."""
@@ -290,22 +249,11 @@ class Session:
         elif reply.key != self._heartbeat_key:
             log.debug("%s: unmatched reply %s dropped", self.name, _describe(reply.key))
 
-    def _open_key(self) -> bytes:
-        if self._closed:
-            raise RuntimeError(f"{self.name}: session is closed")
-        if self._key is None:
-            raise RuntimeError(f"{self.name}: session is not open")
-        return self._key
-
-    async def _write(self, plain: bytes) -> None:
-        await self._write_encrypted(encrypt(plain, self._open_key()))
-        self._last_write = asyncio.get_running_loop().time()
-
     async def _write_encrypted(self, data: bytes) -> None:
         if self._link_failure is not None:
             raise self._link_failure
         try:
-            await self._transport.write_gatt_char(WRITE_UUID, data, response=False)
+            await self._client.write_gatt_char(WRITE_UUID, data, response=False)
         except TRANSPORT_ERRORS as exc:
             self.fail_link(exc)
             raise
@@ -328,7 +276,7 @@ class Session:
                 if idle > 0:
                     await asyncio.sleep(idle)
                     continue
-                await self._write(self._heartbeat)
+                await self.send(self._heartbeat)
         except TRANSPORT_ERRORS as exc:
             log.warning("%s: heartbeat write failed; the next command reports the lost link: %r", self.name, exc)
             log.debug("%s: heartbeat write failure", self.name, exc_info=exc)

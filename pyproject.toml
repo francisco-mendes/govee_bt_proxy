@@ -1,27 +1,31 @@
-[build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
-
 [project]
 name = "govee-h601e"
 version = "1.0.0-r1"
-description = "Local Bluetooth LE control of Govee H601E ceiling lights"
+description = "Home Assistant integration for Govee H601E ceiling lights over Bluetooth LE"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-# Only Python 3.14 is tested (the project's virtualenv). Older versions are not claimed.
-requires-python = ">=3.14"
-dependencies = [
-    "bleak>=3.0.2",
+requires-python = ">=3.14.2"
+
+[dependency-groups]
+dev = [
+    "pytest-homeassistant-custom-component==0.13.375",  # brings the matching homeassistant and pytest
     "pycryptodome>=4.2.0",
+    # What Home Assistant's bluetooth and usb integrations need. The versions belong to the homeassistant release:
+    # update them with the plugin, from homeassistant/package_constraints.txt.
+    "aiousbwatcher==1.1.2",
+    "bleak==3.0.2",
+    "bluetooth-auto-recovery==1.6.4",
+    "dbus-fast==5.0.22",
+    "habluetooth==7.1.2",
+    "serialx==1.11.0",
 ]
 
-[project.scripts]
-govee-h601e = "govee_h601e.cli:main"
-govee-h601e-server = "govee_h601e.server:main"
+[tool.uv]
+package = false
 
-[tool.setuptools.packages.find]
-include = ["govee_h601e*"]
-
-[tool.setuptools.package-data]
-govee_h601e = ["data/*.json"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+timeout = 60

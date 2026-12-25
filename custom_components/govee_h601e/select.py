@@ -19,11 +19,6 @@ from .core.values import SpeedLevel, ZoneState
 from .entity import LampEntity
 from .lamp import Lamp
 
-ZONE_OPTIONS: dict[str, ZoneState] = {
-    "center": ZoneState(center=True, ring=False),
-    "ring": ZoneState(center=False, ring=True),
-    "both": ZoneState(center=True, ring=True),
-}
 SPEED_OPTIONS: dict[str, SpeedLevel] = {
     "slow": SpeedLevel.SLOW,
     "medium": SpeedLevel.MEDIUM,
@@ -38,17 +33,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
 class ZoneSelect(LampEntity, SelectEntity, RestoreEntity):
     _attr_translation_key = "zone"
-    _attr_options = list(ZONE_OPTIONS)
+    _attr_options = [zone.value for zone in ZoneState]
 
     def __init__(self, lamp: Lamp) -> None:
         super().__init__(lamp, "zone")
 
     @property
     def current_option(self) -> str | None:
-        for option, zone in ZONE_OPTIONS.items():
-            if zone == self._lamp.zone:
-                return option
-        return None
+        zone = self._lamp.zone
+        return None if zone is None else zone.value
 
     @property
     def extra_restore_state_data(self) -> ExtraStoredData | None:
@@ -58,12 +51,12 @@ class ZoneSelect(LampEntity, SelectEntity, RestoreEntity):
         await super().async_added_to_hass()
         last = await self.async_get_last_extra_data()
         option = None if last is None else last.as_dict().get("option")
-        if option in ZONE_OPTIONS:
-            self._lamp.set_zone(ZONE_OPTIONS[option])
+        if option in self.options:
+            self._lamp.set_zone(ZoneState(option))
 
     async def async_select_option(self, option: str) -> None:
         """Set the zone. The zone program powers the lamp on, so the light shows on as well."""
-        await self._lamp.light_zone(ZONE_OPTIONS[option])
+        await self._lamp.light_zone(ZoneState(option))
 
 
 class SpeedSelect(LampEntity, SelectEntity, RestoreEntity):
@@ -96,5 +89,5 @@ class SpeedSelect(LampEntity, SelectEntity, RestoreEntity):
         # The light shows where the newest command takes the lamp, also one that came during the poll. No await may come
         # between this look at it and the replay, or the replay could undo a turn-off.
         light = lamp.light
-        if light.on and light.effect is not None and lamp.hub.scenes.by_name[light.effect].speed_usable:
+        if light.on and light.effect is not None and lamp.hub.scenes.by_name[light.effect].speed is not None:
             await lamp.turn_on(effect=light.effect)

@@ -8,15 +8,13 @@ The type-5 DIY blob (layout 0x50) has no pages: it is `[0x50][length lo][length 
 `[length][body][trailer]`. Byte 3 of each block's body is that block's speed. A DiySpeedConfig gives, for each
 block, one value per level.
 
-The blobs come only from the bundled library, so their structure is not checked here. The tests apply every level to
-every scene that offers speed.
+The blobs come only from the bundled library, so their structure is not checked here.
 """
 
 from dataclasses import dataclass
 
 from .values import SpeedLevel
 
-LEVEL_COUNT = len(SpeedLevel)
 Levels = tuple[int, int, int]
 
 _PAGE_BRIGHTNESS_COUNT = 5
@@ -29,11 +27,8 @@ _COLOR_SPEED = 1
 _RGB_SIZE = 3
 _MOVE_IN_SPEED = 2  # within the 3-byte in-area move
 _MOVE_ALL_SPEED = 3 + 2  # within the 4-byte area move, which follows the in-area move
-_V5_COUNT_AT = 1
-_RGBIC_COUNT_AT = 0
 _DIY_BLOCKS_START = 3
 _DIY_BODY_SPEED = 3
-DIY_BLOCK_COUNT = 2
 
 
 @dataclass(frozen=True)
@@ -67,17 +62,8 @@ def apply_speed_diy(blob: bytes, config: DiySpeedConfig, level: SpeedLevel) -> b
     return bytes(out)
 
 
-def apply_speed_v5(blob: bytes, config: SpeedConfig, level: SpeedLevel) -> bytes:
-    """Return the V5 `blob` (layout byte, then page count) with the speed fields set for `level`."""
-    return _apply(blob, _V5_COUNT_AT, config, level)
-
-
-def apply_speed_rgbic(blob: bytes, config: SpeedConfig, level: SpeedLevel) -> bytes:
-    """Return the RGBIC `blob` (page count first) with the speed fields set for `level`."""
-    return _apply(blob, _RGBIC_COUNT_AT, config, level)
-
-
-def _apply(blob: bytes, count_at: int, config: SpeedConfig, level: SpeedLevel) -> bytes:
+def apply_speed(blob: bytes, count_at: int, config: SpeedConfig, level: SpeedLevel) -> bytes:
+    """Return the V5 or RGBIC `blob`, whose page count is byte `count_at`, with the speed fields set for `level`."""
     out = bytearray(blob)
     pos = count_at + 1
     for index in range(out[count_at]):

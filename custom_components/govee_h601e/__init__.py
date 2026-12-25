@@ -1,4 +1,4 @@
-"""Govee H601E ceiling lamps over Bluetooth, driven by the govee_h601e library (vendored as `core`).
+"""Govee H601E ceiling lamps over Bluetooth.
 
 Each config entry is one lamp. All lamps share one Hub, which holds the connection pool and the scene index.
 """

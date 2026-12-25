@@ -1,7 +1,4 @@
-"""Wire level: frame layout, checksum, AES/RC4 envelope, handshake frames and multi-packet uploads.
-
-Knows bytes and the protocol's type numbers, not what a command means. The only module that imports Crypto.
-"""
+"""Wire level: frame layout, checksum, AES/RC4 envelope, handshake frames and multi-packet uploads."""
 
 import enum
 import os
@@ -26,7 +23,6 @@ MULTI_FIRST_MARKER = 1  # byte 2 of the first packet of an upload
 MULTI_COUNT_INDEX = 3  # byte 3 of the first packet: total packet count
 MULTI_DATA_OFFSET = 4  # first packet: upload data starts here
 MULTI_LAST_TAG = 0xFF  # byte 1 of the last packet
-MAX_PACKETS = 0xFF  # the packet count is one byte
 
 
 class ProType(enum.IntEnum):
@@ -36,18 +32,12 @@ class ProType(enum.IntEnum):
     HANDSHAKE = 0xE7
 
 
-def xor_checksum(data: bytes) -> int:
-    result = 0
-    for byte in data:
-        result ^= byte
-    return result
-
-
-def seal(buf: bytearray) -> bytes:
+def _seal(buf: bytearray) -> bytes:
     """Store the XOR of bytes 0..18 in byte 19 and return the finished frame."""
-    if len(buf) != FRAME_SIZE:
-        raise ValueError(f"frame must be {FRAME_SIZE} bytes, got {len(buf)}")
-    buf[CHECKSUM_INDEX] = xor_checksum(buf[:CHECKSUM_INDEX])
+    checksum = 0
+    for byte in buf[:CHECKSUM_INDEX]:
+        checksum ^= byte
+    buf[CHECKSUM_INDEX] = checksum
     return bytes(buf)
 
 
@@ -58,13 +48,11 @@ def frame(pro: ProType, cmd: int, payload: bytes = b"") -> bytes:
     buf[0] = pro
     buf[1] = cmd
     buf[2 : 2 + len(payload)] = payload
-    return seal(buf)
+    return _seal(buf)
 
 
 def header(plain: bytes) -> tuple[ProType, int]:
-    """(proType, cmd) of a plaintext frame: the key a reply is matched on. Raises ValueError if unknown."""
-    if len(plain) != FRAME_SIZE:
-        raise ValueError(f"frame must be {FRAME_SIZE} bytes, got {len(plain)}")
+    """(proType, cmd) of a plaintext frame: the key a reply is matched on. Raises ValueError for an unknown proType."""
     return ProType(plain[0]), plain[1]
 
 
@@ -81,23 +69,19 @@ class Reply:
         return self.pro, self.cmd
 
     @classmethod
-    def parse(cls, plain: bytes) -> "Reply":
-        """Raises ReplyError unless `plain` is a 20-byte frame with a known proType.
+    def from_wire(cls, raw: bytes, key: bytes) -> "Reply":
+        """Decrypt and parse a notification from the lamp. Raises ReplyError for anything that is not a frame.
 
         The checksum is not checked: the lamp's replies are not known to carry a valid one.
         """
+        if len(raw) != FRAME_SIZE:
+            raise ReplyError(f"frame must be {FRAME_SIZE} bytes, got {len(raw)}")
+        plain = decrypt(raw, key)
         try:
             pro, cmd = header(plain)
         except ValueError as exc:
             raise ReplyError(str(exc)) from exc
-        return cls(pro, cmd, bytes(plain[2:CHECKSUM_INDEX]))
-
-    @classmethod
-    def from_wire(cls, raw: bytes, key: bytes) -> "Reply":
-        """Decrypt and parse a notification from the lamp. Raises ReplyError for anything that is not a frame."""
-        if len(raw) != FRAME_SIZE:
-            raise ReplyError(f"frame must be {FRAME_SIZE} bytes, got {len(raw)}")
-        return cls.parse(decrypt(raw, key))
+        return cls(pro, cmd, plain[2:CHECKSUM_INDEX])
 
 
 @lru_cache
@@ -135,7 +119,7 @@ def handshake(step: int) -> bytes:
     buf = bytearray(os.urandom(FRAME_SIZE))
     buf[0] = ProType.HANDSHAKE
     buf[1] = step
-    return encrypt(seal(buf), COMM_KEY)
+    return encrypt(_seal(buf), COMM_KEY)
 
 
 def multi_packets(data: bytes) -> list[bytes]:
@@ -152,9 +136,6 @@ def multi_packets(data: bytes) -> list[bytes]:
     rest = data[room:]
     pieces = [rest[i : i + MAX_PAYLOAD] for i in range(0, len(rest), MAX_PAYLOAD)]
     tail = pieces.pop() if pieces else b""
+    first[MULTI_COUNT_INDEX] = len(pieces) + 2
     middle = [frame(ProType.MULTI, index, piece) for index, piece in enumerate(pieces, start=1)]
-    count = len(middle) + 2
-    if count > MAX_PACKETS:
-        raise ValueError(f"upload needs {count} packets; at most {MAX_PACKETS} fit")
-    first[MULTI_COUNT_INDEX] = count
-    return [seal(first), *middle, frame(ProType.MULTI, MULTI_LAST_TAG, tail)]
+    return [_seal(first), *middle, frame(ProType.MULTI, MULTI_LAST_TAG, tail)]

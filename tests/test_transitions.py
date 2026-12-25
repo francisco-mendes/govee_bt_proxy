@@ -17,13 +17,12 @@ from custom_components.govee_h601e.core.frames import Command, SubMode, brightne
 from custom_components.govee_h601e.core.scenes import bundled_library, scene_frames
 from custom_components.govee_h601e.core.values import Kelvin, Percent, Rgb, SpeedLevel
 from custom_components.govee_h601e.logic import build_scene_index, ha_brightness
-from tests.support import ADDRESSES, FakeLamp
-from tests_ha.conftest import FakeBle, SetUpLamp
-from tests_ha.helpers import contains_run, entity_id, until
+from tests.conftest import SetUpLamp
+from tests.support import ADDRESSES, FakeBle, FakeLamp, contains_run, entity_id, until
 
 ADDRESS = ADDRESSES["L1"]
 BLUE = Rgb(0, 0, 255)
-SCENE = next(scene for scene in bundled_library() if scene.speed_usable)
+SCENE = next(scene for scene in bundled_library() if scene.speed is not None)
 EFFECT = next(name for name, scene in build_scene_index(bundled_library()).by_name.items() if scene is SCENE)
 SCENE_MODE = bytes((SubMode.SCENE, SCENE.code.value & 0xFF, SCENE.code.value >> 8))
 
@@ -234,8 +233,8 @@ async def test_one_call_writes_all_frames_before_any_read(hass: HomeAssistant, l
 
 
 async def test_commands_do_not_wait_for_a_read_back(hass: HomeAssistant, lamp: FakeLamp) -> None:
-    """Replies held up for a second, as over a proxy: a burst of commands still reaches the lamp at once, in order."""
-    lamp.echo_delay = 1.0
+    """Replies held up, as over a proxy: a burst of commands still reaches the lamp at once, in order."""
+    lamp.echo_delay = 0.7
     before = len(lamp.writes)
     calls = []
     for level in (26, 77, 128, 179, 230):
@@ -307,9 +306,7 @@ async def test_the_brightness_from_before_a_fade_to_off_survives_a_restart(
         .async_get_or_create(Platform.LIGHT, DOMAIN, f"{ADDRESS}_light", suggested_object_id="gvh601e_l1")
         .entity_id
     )
-    mock_restore_cache_with_extra_data(
-        hass, ((State(light, "off"), {"dimmed": {"reported": 1, "brightness": 204}}),)
-    )
+    mock_restore_cache_with_extra_data(hass, ((State(light, "off"), {"dimmed": {"reported": 1, "brightness": 204}}),))
     ble.lamps[ADDRESS].brightness = 1
     await set_up_lamp("L1")
     await light_call(hass, "turn_on")

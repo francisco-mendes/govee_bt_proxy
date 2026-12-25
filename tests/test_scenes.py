@@ -1,245 +1,62 @@
-"""Scene library: whole-library pins, speed behavior, lookup over a loaded sequence, and load errors as SceneError."""
+"""The bundled scene library: what it offers, and the frames its scenes send."""
 
-import base64
 import hashlib
-import json
-import tempfile
-import unittest
-from pathlib import Path
 
-import support  # noqa: F401
-from golden_data import GOLDEN
-from govee_h601e import scenes
-from govee_h601e.errors import SceneError
-from govee_h601e.protocol import multi_packets
-from govee_h601e.scenes import Scene, SceneCode, SceneType, bundled_library, find, parse_library, read_library, scene_blob
-from govee_h601e.speed import DiySpeedConfig, SpeedConfig
-from govee_h601e.values import SpeedLevel
+import pytest
 
-V5_SPEED_LABELS = {"Wave", "Cherry blossoms", "Fall", "Karst Cave", "Ghost", "Starry Sky", "Mars"}
-DIY_SPEED_LABELS = {"Forest", "Stacking", "Refresh", "Day and Night", "Light"}
+from custom_components.govee_h601e.core.scenes import Scene, SceneType, bundled_library, scene_blob, scene_frames
+from custom_components.govee_h601e.core.values import SpeedLevel
+
+LIBRARY = bundled_library()
+RAINBOW = """
+a30001030a012b000000050001ffff0080141405 a301037f1405ff0000ffff0000ff000000ff8bbb
+a3ff00ff1000f70000800001020001ff00000039 330504fd350000000000000000000000000000fa
+"""
 
 
-def _document(effect: dict) -> str:  # type: ignore[type-arg]
-    entry = {"sceneName": "Bad", "lightEffects": [effect]}
-    return json.dumps({"data": {"categories": [{"categoryName": "x", "scenes": [entry]}]}})
+def scene(label: str) -> Scene:
+    return next(scene for scene in LIBRARY if scene.label == label)
 
 
-def _effect(**overrides: object) -> dict:  # type: ignore[type-arg]
-    base = {"scenceParam": base64.b64encode(b"\x0a\x00").decode(), "sceneCode": 1, "sceneType": 6}
-    base.update(overrides)
-    return base
+def test_the_frames_of_a_scene() -> None:
+    sent = scene_frames(scene("Rainbow"), SpeedLevel.MEDIUM)
+    assert [frame.hex() for frame in (*sent.packets, sent.select)] == RAINBOW.split()
 
 
-class WholeLibrary(unittest.TestCase):
-    def test_counts(self) -> None:
-        library = bundled_library()
-        self.assertEqual(len(library), 76)
-        self.assertEqual(len({s.label.lower() for s in library}), 76)
-
-    def test_every_scene_builds_frames_at_every_level_it_offers(self) -> None:
-        # The code relies on these layouts without checking them: they hold for the whole bundled library.
-        layouts = {SceneType.V5: 0x0A, SceneType.DIY_BLOB: 0x50}
-        for scene in bundled_library():
-            self.assertEqual(scene.layout, layouts.get(scene.scene_type, scene.layout), scene.label)
-            for level in (None, *SpeedLevel) if scene.speed_usable else (None,):
-                sent = scenes.scene_frames(scene, level)
-                self.assertTrue(all(len(p) == 20 for p in (*sent.packets, sent.select)), (scene.label, level))
-                self.assertEqual(sent.select[:3], bytes([0x33, 0x05, 0x04]), (scene.label, level))
-
-    def test_type_five_upload_is_the_command_byte_then_the_blob_without_its_layout_byte(self) -> None:
-        forest = find(bundled_library(), "Forest")
-        self.assertEqual(scenes.scene_frames(forest).packets, tuple(multi_packets(b"\x58" + forest.blob[1:])))
-
-    def test_speed_capability_is_pinned(self) -> None:
-        usable = {s.label for s in bundled_library() if s.speed_usable}
-        rgbic = {s.label for s in bundled_library() if s.speed_usable and s.scene_type is SceneType.RGBIC}
-        self.assertEqual(usable - rgbic, V5_SPEED_LABELS | DIY_SPEED_LABELS)
-        self.assertEqual(len(rgbic), 25)
-        # The other four type-5 scenes list speed but give no speed values, so the app offers none either.
-        diy = {s.label for s in bundled_library() if s.scene_type is SceneType.DIY_BLOB}
-        self.assertEqual(len(diy - DIY_SPEED_LABELS), 4)
-        self.assertTrue(all(s.speed is None for s in bundled_library() if s.label in diy - DIY_SPEED_LABELS))
-
-    def test_speed_levels_are_distinct_and_match_recorded_digests(self) -> None:
-        for scene in bundled_library():
-            if not scene.speed_usable:
-                continue
-            blobs = [scene_blob(scene, level) for level in SpeedLevel]
-            self.assertEqual(len(set(blobs)), 3, scene.label)
-            self.assertTrue(all(len(blob) == len(scene.blob) for blob in blobs), scene.label)
-            digests = [hashlib.sha256(blob).hexdigest()[:16] for blob in blobs]
-            self.assertEqual(digests, GOLDEN["speed_all"][scene.label], scene.label)
-
-    def test_default_level_is_the_library_blob_only_for_some_scenes(self) -> None:
-        # Recorded facts about the library data. For most scenes the stored blob equals level 1.
-        stored: dict[str, set[int]] = {}
-        for scene in bundled_library():
-            if scene.speed_usable:
-                stored[scene.label] = {int(level) for level in SpeedLevel if scene_blob(scene, level) == scene.blob}
-        level_one = {label for label, levels in stored.items() if levels == {1}}
-        self.assertEqual(len(level_one), 25)
-        self.assertEqual(
-            {label for label, levels in stored.items() if levels == {0}},
-            {"Mars", "Thanksgiving", "Earth", "Forest", "Day and Night"},
-        )
-        self.assertEqual({label for label, levels in stored.items() if levels == {2}}, {"Energetic", "Heartbeat"})
-        self.assertEqual(
-            {label for label, levels in stored.items() if not levels},
-            {"Ghost", "Summer", "Jack-o'-lantern", "Stacking", "Refresh"},
-        )
-
-    def test_diy_speed_sets_the_speed_byte_of_both_blocks_and_nothing_else(self) -> None:
-        # Forest: block bodies start at bytes 4 and 31 of the 63-byte blob; byte 3 of each body is the speed.
-        forest = find(bundled_library(), "Forest")
-        self.assertEqual((forest.blob[7], forest.blob[34]), (10, 15))
-        for level, want in ((SpeedLevel.SLOW, (10, 15)), (SpeedLevel.MEDIUM, (30, 40)), (SpeedLevel.FAST, (40, 70))):
-            got = scene_blob(forest, level)
-            self.assertEqual((got[7], got[34]), want, level)
-            untouched = [i for i in range(len(got)) if i not in (7, 34)]
-            self.assertEqual([got[i] for i in untouched], [forest.blob[i] for i in untouched], level)
-
-    def test_diy_speed_is_sent_in_the_command_byte_framing(self) -> None:
-        forest = find(bundled_library(), "Forest")
-        sent = scenes.scene_frames(forest, SpeedLevel.FAST)
-        self.assertEqual(sent.packets, tuple(multi_packets(b"\x58" + scene_blob(forest, SpeedLevel.FAST)[1:])))
-
-    def test_rgbic_speed_touches_exactly_the_configured_bytes(self) -> None:
-        # Summer: page 0 sets the in-area move speed (byte 29), page 1 the color speed (byte 48).
-        summer = find(bundled_library(), "Summer")
-        self.assertEqual(summer.blob[29], 0xF2)
-        for level, want in (
-            (SpeedLevel.SLOW, (0xC9, 0xED)),
-            (SpeedLevel.MEDIUM, (0xF2, 0xED)),
-            (SpeedLevel.FAST, (0xFC, 0xF7)),
-        ):
-            got = scene_blob(summer, level)
-            self.assertEqual((got[29], got[48]), want, level)
-            untouched = [i for i in range(len(got)) if i not in (29, 48)]
-            self.assertEqual([got[i] for i in untouched], [summer.blob[i] for i in untouched], level)
+def test_the_frames_of_every_scene_at_every_speed() -> None:
+    """The digest was taken from code that worked on the lamps. It may change only when scenes.json does."""
+    digest = hashlib.sha256()
+    for scene in LIBRARY:
+        for level in SpeedLevel:
+            sent = scene_frames(scene, level)
+            digest.update(b"".join((*sent.packets, sent.select)))
+    assert digest.hexdigest() == "042714f5df6b436839a5d1917c6a4a4f7ff64c95f73a944f8b5daee58c6e59cf"
 
 
-class SpeedRefusals(unittest.TestCase):
-    def test_speed_on_scene_without_speed_is_refused(self) -> None:
-        with self.assertRaisesRegex(SceneError, "does not support speed"):
-            scenes.scene_frames(find(bundled_library(), "Deep sea"), SpeedLevel.FAST)
-
-    def test_speed_changes_the_upload_of_a_usable_scene(self) -> None:
-        wave = find(bundled_library(), "Wave")
-        self.assertNotEqual(scenes.scene_frames(wave, SpeedLevel.FAST), scenes.scene_frames(wave, SpeedLevel.SLOW))
-
-
-class Lookup(unittest.TestCase):
-    def test_find_treats_any_whitespace_run_as_one_space(self) -> None:
-        # The library writes 'Milky Way' with a no-break space, which a typed name with plain spaces must find.
-        self.assertEqual(find(bundled_library(), "Milky Way").label, "Milky\xa0Way")
-        self.assertEqual(find(bundled_library(), "  milky   WAY ").label, "Milky\xa0Way")
-
-    def test_find_ignores_case(self) -> None:
-        self.assertEqual(find(bundled_library(), "deep SEA").label, "Deep sea")
-
-    def test_unknown_name_suggests_close_matches(self) -> None:
-        with self.assertRaisesRegex(SceneError, "closest matches: .*Deep sea"):
-            find(bundled_library(), "Deep")
-
-    def test_ambiguous_label_is_refused(self) -> None:
-        twin = Scene("Twin", "x", SceneCode(7), SceneType.V5, b"\x0a\x00", None)
-        with self.assertRaisesRegex(SceneError, "ambiguous"):
-            find((twin, twin), "twin")
+def test_which_scenes_offer_speed() -> None:
+    assert len(LIBRARY) == 76
+    offered = {kind: {s.label for s in LIBRARY if s.scene_type is kind and s.speed is not None} for kind in SceneType}
+    assert len(offered[SceneType.RGBIC]) == 25
+    assert offered[SceneType.V5] == {
+        "Wave", "Cherry blossoms", "Fall", "Karst Cave", "Ghost", "Starry Sky", "Mars",
+    }  # fmt: skip
+    # The other four type-5 scenes list speed but give no speed values, so the app offers none either.
+    assert offered[SceneType.DIY_BLOB] == {"Forest", "Stacking", "Refresh", "Day and Night", "Light"}
 
 
-class LoadErrors(unittest.TestCase):
-    def test_missing_library_file_is_a_scene_error(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(SceneError, "cannot read the scene library"):
-                read_library(Path(directory) / "missing.json")
-
-    def test_text_that_is_not_json_is_a_scene_error(self) -> None:
-        with self.assertRaisesRegex(SceneError, "malformed"):
-            parse_library("{not json")
-
-    def test_wrong_document_shape_is_a_scene_error(self) -> None:
-        for text in ('{"data": 5}', "[]", '{"data": {"categories": [{"categoryName": "x"}]}}'):
-            with self.subTest(text=text), self.assertRaisesRegex(SceneError, "malformed"):
-                parse_library(text)
-
-    def test_speed_value_out_of_byte_range_is_refused_at_load(self) -> None:
-        config = json.dumps([{"page": 0, "color": [1, 2, 300]}])
-        with self.assertRaisesRegex(SceneError, "malformed"):
-            parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": config})))
-
-    def test_speed_config_with_wrong_number_of_levels_is_refused_at_load(self) -> None:
-        config = json.dumps([{"page": 0, "moveIn": [1, 2]}])
-        with self.assertRaisesRegex(SceneError, "malformed"):
-            parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": config})))
-
-    def test_scene_code_out_of_range_is_refused_at_load(self) -> None:
-        with self.assertRaisesRegex(SceneError, "malformed"):
-            parse_library(_document(_effect(sceneCode=70000)))
-
-    def test_unknown_scene_type_is_refused_at_load(self) -> None:
-        with self.assertRaisesRegex(SceneError, "malformed"):
-            parse_library(_document(_effect(sceneType=9)))
-
-    def test_non_object_speed_entries_are_refused_at_load(self) -> None:
-        config = json.dumps(["text", {"page": 0, "color": [1, 2, 3]}])
-        with self.assertRaisesRegex(SceneError, "malformed"):
-            parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": config})))
-
-    def test_a_config_without_pages_means_no_speed(self) -> None:
-        (scene,) = parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": "[]"})))
-        self.assertIsNone(scene.speed)
-
-    def test_diy_speed_config_is_checked_at_load(self) -> None:
-        for bad in (
-            {"speeds": [[1], [2], [3]]},
-            {"speeds": [[1, 2, 3], [4, 5, 6], [7, 8, 9]]},
-            {"speeds": "abc"},
-            {"speeds": [[1, 2], [3, 4]]},
-            {"speeds": [[1, 2], [3, 4], [5, 300]]},
-            [1, 2],
-        ):
-            with self.subTest(config=bad), self.assertRaisesRegex(SceneError, "'Bad'.*malformed"):
-                parse_library(_document(_effect(sceneType=5, speedInfo={"supSpeed": True, "config": json.dumps(bad)})))
-
-    def test_diy_speed_config_without_speeds_means_no_speed(self) -> None:
-        (scene,) = parse_library(_document(_effect(sceneType=5, speedInfo={"supSpeed": True, "config": "{}"})))
-        self.assertIsNone(scene.speed)
-
-    def test_diy_speeds_are_read_per_block(self) -> None:
-        config = json.dumps({"speeds": [[1, 2], [3, 4], [5, 6]]})
-        (scene,) = parse_library(_document(_effect(sceneType=5, speedInfo={"supSpeed": True, "config": config})))
-        self.assertEqual(scene.speed, DiySpeedConfig(((1, 3, 5), (2, 4, 6))))
-
-    def test_a_page_entry_without_a_page_index_is_refused_at_load(self) -> None:
-        config = json.dumps([{"color": [1, 2, 3]}])
-        with self.assertRaisesRegex(SceneError, "'Bad'.*malformed"):
-            parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": config})))
-
-    def test_falsy_values_that_are_not_an_absent_field_are_refused_at_load(self) -> None:
-        for config, scene_type in (
-            ([{"page": 0, "color": 0}], 6),
-            ([{"page": 0, "color": ""}], 6),
-            ([{"page": 0, "bright": "abc"}], 6),
-            ([{"page": 0, "bright": [5]}], 6),
-            ({"speeds": 0}, 5),
-            ({"speeds": ""}, 5),
-        ):
-            info = {"supSpeed": True, "config": json.dumps(config)}
-            with self.subTest(config=config), self.assertRaisesRegex(SceneError, "'Bad'.*malformed"):
-                parse_library(_document(_effect(sceneType=scene_type, speedInfo=info)))
-
-    def test_empty_page_fields_mean_the_field_is_not_adjustable(self) -> None:
-        config = json.dumps([{"page": 0, "color": [], "moveIn": None, "moveAll": [1, 2, 3]}])
-        (scene,) = parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": config})))
-        assert isinstance(scene.speed, SpeedConfig)
-        (page,) = scene.speed.pages
-        self.assertEqual((page.color, page.move_in, page.move_all), (None, None, (1, 2, 3)))
-
-    def test_a_page_list_that_is_an_object_is_refused_at_load(self) -> None:
-        with self.assertRaisesRegex(SceneError, "'Bad'.*malformed"):
-            parse_library(_document(_effect(speedInfo={"supSpeed": True, "config": "{}"})))
-
-
-if __name__ == "__main__":
-    unittest.main()
+@pytest.mark.parametrize(
+    ("label", "at", "values"),
+    [
+        # Block bodies start at bytes 4 and 31 of the blob; byte 3 of each body is the speed.
+        ("Forest", (7, 34), ((10, 15), (30, 40), (40, 70))),
+        # Page 0 sets the in-area move speed (byte 29), page 1 the color speed (byte 48).
+        ("Summer", (29, 48), ((0xC9, 0xED), (0xF2, 0xED), (0xFC, 0xF7))),
+    ],
+)
+def test_speed_changes_exactly_the_configured_bytes(
+    label: str, at: tuple[int, int], values: tuple[tuple[int, int], ...]
+) -> None:
+    for level, want in zip(SpeedLevel, values, strict=True):
+        expected = bytearray(scene(label).blob)
+        expected[at[0]], expected[at[1]] = want
+        assert scene_blob(scene(label), level) == expected

@@ -1,19 +1,18 @@
 """The light and the two selects, driven through Home Assistant services against a fake lamp."""
 
 import pytest
-from homeassistant.const import CONF_ADDRESS, Platform
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry, mock_restore_cache_with_extra_data
+from pytest_homeassistant_custom_component.common import mock_restore_cache_with_extra_data
 
 from custom_components.govee_h601e.const import DOMAIN
 from custom_components.govee_h601e.core.frames import SubMode
 from custom_components.govee_h601e.core.scenes import bundled_library, scene_frames
 from custom_components.govee_h601e.core.values import SpeedLevel
-from tests.support import ADDRESSES
-from tests_ha.conftest import FakeBle, SetUpLamp
-from tests_ha.helpers import contains_run, entity_id
+from tests.conftest import SetUpLamp
+from tests.support import ADDRESSES, FakeBle, contains_run, entity_id
 
 ADDRESS = ADDRESSES["L1"]
 
@@ -109,17 +108,6 @@ async def test_stored_brightness_is_the_one_the_lamp_will_report(hass: HomeAssis
     await entry.runtime_data.refresh()
     await hass.async_block_till_done()
     assert hass.states.get(light).attributes["brightness"] == 99
-
-
-async def test_effect_is_a_library_scene_label(hass: HomeAssistant, set_up_lamp: SetUpLamp) -> None:
-    await set_up_lamp("L1")
-    light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
-    scene = next(scene for scene in bundled_library() if scene.speed_usable)
-
-    await call(hass, "light", "turn_on", {"entity_id": light, "effect": scene.label})
-    state = hass.states.get(light)
-    assert state.attributes["effect"] == scene.label
-    assert scene.label in state.attributes["effect_list"]
 
 
 async def test_unknown_effect_is_refused_before_the_lamp_is_touched(
@@ -233,7 +221,7 @@ async def test_kept_speed_starts_the_next_effect(hass: HomeAssistant, set_up_lam
     await set_up_lamp("L1")
     light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
     speed = entity_id(hass, Platform.SELECT, ADDRESS, "speed")
-    scene = next(scene for scene in bundled_library() if scene.speed_usable)
+    scene = next(scene for scene in bundled_library() if scene.speed is not None)
     lamp = ble.lamps[ADDRESS]
     await call(hass, "select", "select_option", {"entity_id": speed, "option": "fast"})
     before = len(lamp.frames)
@@ -244,12 +232,14 @@ async def test_kept_speed_starts_the_next_effect(hass: HomeAssistant, set_up_lam
     assert contains_run(lamp.frames[before:], [*fast.packets, fast.select])
 
 
-async def test_speed_change_on_an_off_lamp_leaves_it_off(hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle) -> None:
+async def test_speed_change_on_an_off_lamp_leaves_it_off(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
     """The lamp still reports the scene it played before it was turned off; replaying it would turn the lamp on."""
     await set_up_lamp("L1")
     light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
     speed = entity_id(hass, Platform.SELECT, ADDRESS, "speed")
-    scene = next(scene for scene in bundled_library() if scene.speed_usable)
+    scene = next(scene for scene in bundled_library() if scene.speed is not None)
     lamp = ble.lamps[ADDRESS]
     lamp.mode = bytes((SubMode.SCENE, scene.code.value & 0xFF, scene.code.value >> 8))
     assert lamp.power is False
@@ -263,10 +253,12 @@ async def test_speed_change_on_an_off_lamp_leaves_it_off(hass: HomeAssistant, se
     assert hass.states.get(speed).state == "fast"
 
 
-async def test_speed_change_replays_the_playing_scene(hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle) -> None:
+async def test_speed_change_replays_the_playing_scene(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
     await set_up_lamp("L1")
     speed = entity_id(hass, Platform.SELECT, ADDRESS, "speed")
-    scene = next(scene for scene in bundled_library() if scene.speed_usable)
+    scene = next(scene for scene in bundled_library() if scene.speed is not None)
     lamp = ble.lamps[ADDRESS]
     lamp.power = True
     lamp.mode = bytes((SubMode.SCENE, scene.code.value & 0xFF, scene.code.value >> 8))

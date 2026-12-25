@@ -1,1 +1,1 @@
-"""Local Bluetooth LE control for Govee H601E ceiling lights. Import from the submodules."""
+"""The lamp's Bluetooth protocol, free of Home Assistant."""

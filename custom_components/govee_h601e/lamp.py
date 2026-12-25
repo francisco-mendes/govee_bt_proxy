@@ -1,8 +1,8 @@
 """The connection and state of each lamp, shared by its entities.
 
-One Hub per Home Assistant instance holds the LampPool and the connect locks for every lamp. Each config entry owns a
+One Hub per Home Assistant instance holds the LampPool and the scene index for every lamp. Each config entry owns a
 Lamp: it keeps the lamp connected, polls its state, reconnects after a drop, and holds what the entities show.
-`Lamp.turn_on`, `turn_off` and `light_zone` are the commands; library errors reach their callers as HomeAssistantError.
+`Lamp.turn_on`, `turn_off` and `light_zone` are the commands; lamp errors reach their callers as HomeAssistantError.
 """
 
 import asyncio
@@ -29,7 +29,6 @@ from .const import (
     RECONNECT_DELAYS,
     REQUEST_TIMEOUT,
 )
-from .core.connector import Connector
 from .core.errors import H601EError, HandshakeError, NoReplyError, NotConfirmedError
 from .core.frames import brightness as brightness_frame
 from .core.frames import power as power_frame
@@ -67,7 +66,6 @@ from .logic import (
     light_showing,
     light_view_from,
     look_of,
-    scene_speed,
     zone_after,
 )
 
@@ -104,27 +102,21 @@ class Hub:
         self.hass = hass
         self.scenes = scenes
         self.lamps: dict[str, Lamp] = {}
-        # serialize_connects is off: the Connector's single lock would let a lamp that is switched off hold up the
-        # reconnect of every other lamp. Connects to one adapter or proxy are not serialized here: bleak-retry-connector
+        # Connects are not serialized, so a lamp that is switched off does not hold up the others: bleak-retry-connector
         # retries each one, and Home Assistant's Bluetooth manager allocates the proxy's connection slots.
-        # The pool drops a session only on transport errors: an unanswered request leaves the link to the Lamp, which
-        # learns of real drops from the Bluetooth stack's disconnect callback.
         timing = SessionTiming(
             handshake_timeout=HANDSHAKE_TIMEOUT,
             request_timeout=REQUEST_TIMEOUT,
             late_reply_window=LATE_REPLY_WINDOW,
         )
-        self.pool = LampPool(
-            Connector(connect=self._connect, timing=timing, serialize_connects=False),
-            link_errors=TRANSPORT_ERRORS,
-        )
+        self.pool = LampPool(self._connect, timing)
 
-    async def _connect(self, target: Any) -> Client:
-        """The Connector's connect function: the lamp registered under this address establishes its link. A command
+    async def _connect(self, address: str) -> Client:
+        """The pool's connect function: the lamp registered under this address establishes its link. A command
         queued on the lamp's pool slot after the lamp closed finds no lamp, and fails as a lost link."""
-        lamp = self.lamps.get(target)
+        lamp = self.lamps.get(address)
         if lamp is None:
-            raise ConnectionError(f"{target} is no longer registered")
+            raise ConnectionError(f"{address} is no longer registered")
         return await lamp.establish()
 
 
@@ -403,7 +395,7 @@ class Lamp:
         program: Program | None = None
         if effect is not None:
             scene = self.hub.scenes.by_name[effect]
-            program = scene_program(scene, scene_speed(scene, self.speed))
+            program = scene_program(scene, self.speed)
             target = replace(target, kelvin=None, effect=effect)
 
         async def action(session: Session, started: Callable[[], None]) -> None:

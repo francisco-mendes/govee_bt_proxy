@@ -1,74 +1,37 @@
-"""Shared test fixtures: path setup and FakeLamp, which plays the lamp side of the wire protocol offline.
+"""The fakes and helpers every test shares: a lamp that speaks the wire protocol offline, and the Bluetooth stack.
 
-FakeLamp modelling notes
-- It answers the handshake, then keeps three pieces of state: power, brightness and the 3-byte MODE payload.
-- A write changes state as the lamp does, as far as the code relies on:
-    power (0x01)        sets power from payload byte 0.
-    brightness (0x04)   sets brightness from payload byte 0.
-    MODE color (0x05, submode 0x15)  the reply becomes 15 then the frame's temperature field (bytes 7..8 of the
-                        frame). A color frame has zeros there, so its reply is `15 00 00`; a temperature frame
-                        carries its kelvin there. Both observed on L2.
-    MODE scene (0x05, submode 0x04)  the reply becomes 04 then the scene code (bytes 3..4 of the frame, little-endian).
-    zone (0x36), uploads (0xA3)  change nothing that a read reports. Observed on L2: zone frames leave the MODE reply
-                        unchanged, and the ZONE read is always zeros.
-- Reads answer with the state, or with `read_payloads[cmd]` when a test overrides it.
-- Every write is echoed unless `echo` is False. Echoes are not used by any confirmation.
-- `ignore_commands` drops the named write commands: not applied and not echoed. This is how a test makes a
-  confirmation fail: a lamp that never takes the frames.
-- `answer_reads` False leaves every read unanswered (a silent lamp, for timeouts).
-- The default start: power off, brightness 77, scene mode with code 0x1234 (not a library code), so a
-  color, temperature or scene confirmation cannot pass merely because the lamp was already in that state.
-- `echo_delay` delays every answer by that many seconds.
+FakeLamp answers the handshake, then keeps power, brightness and the 3-byte MODE payload:
+- A color frame has zeros in its temperature field, so the MODE reply becomes `15 00 00`; a temperature frame carries
+  its kelvin there. A scene select makes the reply `04` and the scene code, little-endian.
+- Zone frames and uploads change nothing that a read reports.
+- `ignore_commands` drops the named write commands: a lamp that never takes the frames.
+- The default start is power off, brightness 77 and a scene that is not in the library, so that no confirmation passes
+  merely because the lamp was already in that state.
 """
 
 import asyncio
-import sys
-from collections.abc import Callable, Iterable, Mapping
-from pathlib import Path
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+from bleak.exc import BleakError
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 
-from bleak.exc import BleakError  # noqa: E402
-
-from govee_h601e.config import Light, LampTable  # noqa: E402
-from govee_h601e.connector import Connector  # noqa: E402
-from govee_h601e.frames import Command, SubMode, heartbeat  # noqa: E402
-from govee_h601e.protocol import COMM_KEY, ProType, decrypt, encrypt, frame  # noqa: E402
-from govee_h601e.session import Session, SessionTiming  # noqa: E402
+from custom_components.govee_h601e.const import DOMAIN
+from custom_components.govee_h601e.core.frames import Command, SubMode
+from custom_components.govee_h601e.core.protocol import COMM_KEY, ProType, decrypt, encrypt, frame
+from custom_components.govee_h601e.core.session import Session, SessionTiming
 
 SESSION_KEY = b"0123456789abcdef"
-ECHO_PAYLOAD = b""
 SCENE_AT_START = bytes((SubMode.SCENE, 0x34, 0x12))  # code 0x1234: not in the library
-
-# Fake device addresses for the test lamp table. Not real lamps.
-ADDRESSES = {
-    "L1": "AA:00:00:00:00:01",
-    "L2": "AA:00:00:00:00:02",
-    "L3": "AA:00:00:00:00:03",
-    "L4": "AA:00:00:00:00:04",
-}
-TABLE = LampTable(tuple(Light(name, address) for name, address in ADDRESSES.items()))
-L1 = TABLE.lights[0]
-L2 = TABLE.lights[1]
-
-
-class FakeCharacteristic:
-    def __init__(self, uuid: str, properties: Iterable[str]) -> None:
-        self.uuid = uuid
-        self.properties = tuple(properties)
-
-
-class FakeService:
-    def __init__(self, uuid: str, characteristics: Iterable[FakeCharacteristic]) -> None:
-        self.uuid = uuid
-        self.characteristics = tuple(characteristics)
+ADDRESSES = {"L1": "AA:00:00:00:00:01", "L2": "AA:00:00:00:00:02"}
 
 
 class FakeLamp:
-    """A transport that plays the lamp side of the protocol, offline. See the module docstring for the model."""
+    """A client that plays the lamp side of the protocol. See the module docstring for the model."""
 
     def __init__(
         self,
@@ -77,34 +40,25 @@ class FakeLamp:
         answer_hs2: bool = True,
         echo: bool = True,
         answer_reads: bool = True,
-        echo_delay: float = 0.0,
         ignore_commands: Iterable[int] = (),
-        read_payloads: Mapping[int, bytes] | None = None,
         power: bool = False,
         brightness: int = 77,
         mode: bytes = SCENE_AT_START,
-        connected: bool = False,
-        fail_connect: BaseException | None = None,
-        fail_disconnect: bool = False,
-        fail_stop_notify: bool = False,
-        services: Iterable[FakeService] = (),
     ) -> None:
         self.answer_hs1 = answer_hs1
         self.answer_hs2 = answer_hs2
         self.echo = echo
         self.answer_reads = answer_reads
-        self.echo_delay = echo_delay
+        self.echo_delay = 0.0  # delays every answer by that many seconds
         self.ignore_commands = frozenset(ignore_commands)
-        self.read_payloads = dict(read_payloads or {})
         self.power = power
         self.brightness = brightness
         self.mode = mode
-        self.fail_connect = fail_connect
-        self.fail_disconnect = fail_disconnect
-        self.fail_stop_notify = fail_stop_notify
+        self.fail_connect: BaseException | None = None
+        self.fail_disconnect = False
+        self.fail_stop_notify = False
         self.fail_writes = False
-        self.services = tuple(services)
-        self.connected = connected
+        self.connected = False
         self.connects = 0
         self.disconnects = 0
         self.notifying = False
@@ -164,7 +118,7 @@ class FakeLamp:
                 return
             self._apply(plain)
         if self.echo:
-            self._reply_later(frame(pro, cmd, ECHO_PAYLOAD))
+            self._reply_later(frame(pro, cmd))
 
     def _answer_handshake(self, step: int) -> None:
         if step == 1 and self.answer_hs1:
@@ -186,8 +140,6 @@ class FakeLamp:
             self.mode = bytes((SubMode.SCENE,)) + plain[3:5]
 
     def _read_payload(self, cmd: int) -> bytes:
-        if cmd in self.read_payloads:
-            return self.read_payloads[cmd]
         if cmd == Command.POWER:
             return bytes((int(self.power),))
         if cmd == Command.BRIGHTNESS:
@@ -216,38 +168,112 @@ class FakeLamp:
             self._callback(None, bytearray(raw))
 
 
+class Link:
+    """One BLE link to a fake lamp. The lamp's state is shared; the link carries the disconnect callback its connect
+    was given, and disconnecting a link that is up fires that callback, as bleak does."""
+
+    def __init__(self, lamp: FakeLamp, disconnected: Callable[[Any], None] | None) -> None:
+        self.lamp = lamp
+        self.disconnected = disconnected
+        self.up = True
+
+    async def disconnect(self) -> bool:
+        if self.up:
+            self.up = False
+            await self.lamp.disconnect()
+            if self.disconnected is not None:
+                self.disconnected(self)
+        return True
+
+    async def start_notify(self, char_specifier: str, callback: Callable[[Any, bytearray], None]) -> None:
+        await self.lamp.start_notify(char_specifier, callback)
+
+    async def stop_notify(self, char_specifier: str) -> None:
+        if not self.up:
+            raise BleakError("Not connected")
+        await self.lamp.stop_notify(char_specifier)
+
+    async def write_gatt_char(self, char_specifier: str, data: bytes, response: bool = False) -> None:
+        await self.lamp.write_gatt_char(char_specifier, data, response)
+
+    async def set_connection_params(self, min_interval: int, max_interval: int, latency: int, timeout: int) -> None:
+        await self.lamp.set_connection_params(min_interval, max_interval, latency, timeout)
+
+
+class FakeBle:
+    """Stands in for the Bluetooth stack: one FakeLamp per address, the links made to each, and what the stack offers."""
+
+    def __init__(self) -> None:
+        self.lamps: dict[str, FakeLamp] = {address: FakeLamp() for address in ADDRESSES.values()}
+        self.links: dict[str, list[Link]] = {address: [] for address in ADDRESSES.values()}
+        self.visible: set[str] = set(ADDRESSES.values())
+        self.connects = 0
+        self.lookups = 0
+
+    def device(self, address: str) -> SimpleNamespace | None:
+        """What the stack offers for `address`: a BLEDevice-like object while the lamp is in range."""
+        self.lookups += 1
+        if address not in self.visible:
+            return None
+        return SimpleNamespace(address=address, details={"source": "hci0"})
+
+    async def establish(
+        self, client_class: Any, device: SimpleNamespace, name: str, disconnected_callback: Any = None, **_: Any
+    ) -> Link:
+        self.connects += 1
+        address = device.address
+        lamp = self.lamps[address]
+        await lamp.connect()
+        link = Link(lamp, disconnected_callback)
+        self.links[address].append(link)
+        return link
+
+    def drop(self, address: str) -> None:
+        """The current link goes down on its own: the lamp is off the air and the stack fires that link's callback."""
+        link = self.links[address][-1]
+        link.up = False
+        self.lamps[address].connected = False
+        assert link.disconnected is not None, "the lamp was never connected"
+        link.disconnected(link)
+
+    def fire_late(self, address: str, index: int) -> None:
+        """An earlier link's disconnect callback fires after the lamp has moved on to a newer link."""
+        link = self.links[address][index]
+        assert link.disconnected is not None, "the lamp was never connected"
+        link.disconnected(link)
+
+
 def fast_timing(**overrides: float) -> SessionTiming:
     """Short bounds for tests. The heartbeat is parked far away unless a test asks for it."""
-    values: dict[str, float] = {
-        "handshake_timeout": 0.2,
-        "request_timeout": 1.0,
-        "late_reply_window": 0.1,
-        "heartbeat_interval": 30.0,
-    }
-    values.update(overrides)
-    return SessionTiming(**values)  # type: ignore[arg-type]
+    values = {"handshake_timeout": 0.2, "request_timeout": 1.0, "late_reply_window": 0.1, "heartbeat_interval": 30.0}
+    return SessionTiming(**(values | overrides))
 
 
-def fast_session(lamp: FakeLamp, name: str = "T", timing: SessionTiming | None = None) -> Session:
-    return Session(lamp, name, heartbeat=heartbeat(), timing=fast_timing() if timing is None else timing)
+@asynccontextmanager
+async def open_session(lamp: FakeLamp, **timing: float) -> AsyncIterator[Session]:
+    session = Session(lamp, "T", fast_timing(**timing))
+    await session.open()
+    try:
+        yield session
+    finally:
+        await session.close()
 
 
-def connector_for(lamps: Mapping[str, FakeLamp], timing: SessionTiming | None = None) -> Connector:
-    """A Connector whose connect function hands out the given lamps, keyed by address."""
-
-    async def connect(target: Any) -> FakeLamp:
-        lamp = lamps[target]
-        await lamp.connect()
-        return lamp
-
-    return Connector(connect=connect, timing=fast_timing() if timing is None else timing)
+def entity_id(hass: HomeAssistant, platform: Platform, address: str, key: str) -> str:
+    """The entity id of a lamp entity, found by its unique id."""
+    entity = er.async_get(hass).async_get_entity_id(platform.value, DOMAIN, f"{address}_{key}")
+    assert entity is not None, f"no {platform.value} entity {key} for {address}"
+    return entity
 
 
-def readme_lamp_file() -> str:
-    """The TOML block that README.md gives as the lamp file example."""
-    import re
+async def until(condition: Callable[[], bool], timeout: float = 5) -> None:
+    """Yields to the event loop until `condition` holds; fails after `timeout` seconds."""
+    async with asyncio.timeout(timeout):
+        while not condition():
+            await asyncio.sleep(0.01)
 
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
-    match = re.search(r"```toml\n(.*?)```", text, re.S)
-    assert match is not None, "README.md has no ```toml example"
-    return match.group(1)
+
+def contains_run(frames: Sequence[bytes], run: Sequence[bytes]) -> bool:
+    """True when `run` appears as consecutive frames in `frames`."""
+    width = len(run)
+    return any(list(frames[index : index + width]) == list(run) for index in range(len(frames) - width + 1))

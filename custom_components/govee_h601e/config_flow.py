@@ -8,8 +8,7 @@ from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_ADDRESS
 
-from .const import DOMAIN
-from .core.connector import LAMP_NAME_PREFIX
+from .const import DOMAIN, LAMP_NAME_PREFIX
 
 
 class GoveeH601EConfigFlow(ConfigFlow, domain=DOMAIN):
