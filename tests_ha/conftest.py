@@ -49,6 +49,9 @@ class Link:
     async def write_gatt_char(self, char_specifier: str, data: bytes, response: bool = False) -> None:
         await self.lamp.write_gatt_char(char_specifier, data, response)
 
+    async def set_connection_params(self, min_interval: int, max_interval: int, latency: int, timeout: int) -> None:
+        await self.lamp.set_connection_params(min_interval, max_interval, latency, timeout)
+
 
 class FakeBle:
     """Stands in for the Bluetooth stack: one FakeLamp per address, the links made to each, and what the stack offers."""

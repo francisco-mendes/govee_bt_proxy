@@ -110,6 +110,7 @@ class FakeLamp:
         self.disconnects = 0
         self.notifying = False
         self.writes: list[tuple[float, bytes]] = []
+        self.link_params: list[tuple[int, int, int, int]] = []
         self._callback: Callable[[Any, bytearray], None] | None = None
         self._keyed = False
 
@@ -125,6 +126,9 @@ class FakeLamp:
         self.connected = True
         self.connects += 1
         return True
+
+    async def set_connection_params(self, min_interval: int, max_interval: int, latency: int, timeout: int) -> None:
+        self.link_params.append((min_interval, max_interval, latency, timeout))
 
     async def disconnect(self) -> object:
         self.disconnects += 1

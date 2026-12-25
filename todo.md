@@ -28,7 +28,8 @@ Open items for govee-ble. Status as of the last session; everything not listed h
   stopped while HA holds the lamps.
 - [ ] **Home Assistant transitions and fast commands: check on a lamp.** Tested against fake lamps only. To check: 20 ms
   between the frames of one command, whether a dark lamp takes frames right after power on, smoothness of a fade at
-  20 frames per second (one lamp, then four through the proxy), and the flash when fading up from off.
+  28 frames per second (one lamp, then four through the proxy), whether the short connection interval (`FAST_LINK`)
+  makes fades arrive more evenly, and the flash when fading up from off.
 
 ## Decisions and housekeeping
 

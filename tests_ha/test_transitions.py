@@ -5,6 +5,7 @@ import time
 from unittest.mock import patch
 
 import pytest
+from bleak.exc import BleakError
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
@@ -291,3 +292,56 @@ async def test_the_brightness_from_before_a_fade_to_off_survives_a_restart(
     await set_up_lamp("L1")
     await light_call(hass, "turn_on")
     assert ble.lamps[ADDRESS].brightness == 80
+
+
+async def test_a_fade_looks_even(hass: HomeAssistant, lamp: FakeLamp) -> None:
+    """Steps of equal ratio: half way from 80 % to 1 % is about 9 %, not 40 %, and the lowest levels are not skipped."""
+    before = len(lamp.frames)
+    began = time.monotonic()
+    await light_call(hass, "turn_on", brightness_pct=1, transition=1)
+    await asyncio.sleep(began + 0.5 - time.monotonic())
+    assert 5 <= levels(lamp, before)[-1] <= 15
+    await fade_done(hass)
+    assert list(dict.fromkeys(levels(lamp, before)))[-4:] == [4, 3, 2, 1]
+
+
+async def test_a_fast_link_is_requested_once_per_connection(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle
+) -> None:
+    await set_up_lamp("L1")
+    lamp = ble.lamps[ADDRESS]
+    assert lamp.link_params == []  # not before the first light command
+    await light_call(hass, "turn_on", brightness_pct=50)
+    await light_call(hass, "turn_on", brightness_pct=60)
+    assert len(lamp.link_params) == 1
+
+    light = entity_id(hass, Platform.LIGHT, ADDRESS, "light")
+    ble.drop(ADDRESS)
+    async with asyncio.timeout(10):
+        while len(ble.links[ADDRESS]) < 2 or hass.states.get(light).state == "unavailable":
+            await asyncio.sleep(0.02)
+    await light_call(hass, "turn_on", brightness_pct=50)
+    assert len(lamp.link_params) == 2
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["no answer", "refused"])
+async def test_a_command_does_not_depend_on_the_fast_link(
+    hass: HomeAssistant, set_up_lamp: SetUpLamp, ble: FakeBle, refused: bool
+) -> None:
+    lamp = ble.lamps[ADDRESS]
+
+    asked = 0
+
+    async def set_connection_params(*_params: int) -> None:
+        nonlocal asked
+        asked += 1
+        if refused:
+            raise BleakError("refused")
+        await asyncio.sleep(3600)
+
+    with patch.object(lamp, "set_connection_params", set_connection_params):
+        await set_up_lamp("L1")
+        async with asyncio.timeout(2):
+            await light_call(hass, "turn_on", brightness_pct=50)
+    assert asked == 1
+    assert lamp.brightness == 50

@@ -176,8 +176,11 @@ Behavior the lamp does not report:
 Transitions and command speed:
 
 - `transition` works on `light.turn_on` and `light.turn_off`, for brightness, RGB and color temperature. The lamp has no
-  known fade command, so Home Assistant sends the steps, at most 20 frames per second and lamp. Between a white and a
-  color, the white is approximated. A scene starts without a transition; only its brightness fades.
+  known fade command, so Home Assistant sends the steps, at most 28 frames per second and lamp. Brightness moves in
+  steps of equal ratio, which look even; the lamp only takes whole percents, so the lowest few are visible steps.
+  Between a white and a color, the white is approximated. A scene starts without a transition; only its brightness fades.
+- At the first light command after connecting, Home Assistant asks the Bluetooth adapter or proxy for a short connection
+  interval, so that the steps of a fade arrive evenly. An ESPHome proxy whose firmware is too old for this logs a warning.
 - The service call returns when the fade starts, and the light shows the end state at once.
 - A new command cuts a running fade short and continues from where the lamp is. What the new command does not name still
   goes to the value the fade was heading for.

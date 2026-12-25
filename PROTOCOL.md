@@ -304,7 +304,7 @@ Round T shows the zone states for a person to compare.
 | Animation frame gap, loop gap (`ANIM_FRAME_GAP`, `ANIM_LOOP_GAP`) | 0.035 s, 0.02 s | **unverified** |
 | Home Assistant light command: between frames (`WRITE_GAP`) | 0.02 s | **unverified** on a lamp for mixed commands; the app's own gap, see "Research notes" |
 | Home Assistant light command to a dark lamp: frames sent again after `FRAME_GAP` | 0.15 s | **unverified** as necessary |
-| Fade: after each frame (`FADE_GAP`) | 0.05 s | **unverified** |
+| Fade: after each frame (`FADE_GAP`) | 0.035 s | **unverified** |
 | Request timeout (`request_timeout`) | 2 s | **unverified** |
 
 ## Confirmation

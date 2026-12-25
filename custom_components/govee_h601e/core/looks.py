@@ -16,8 +16,8 @@ from .values import Kelvin, Percent, Rgb, Segments
 
 # Gap between the frames of one command. The Govee app leaves 20 ms between frames (PROTOCOL.md, "Research notes").
 WRITE_GAP = 0.02
-# Gap after each frame of a fade: at most 20 frames per second and lamp, so four lamps can share one proxy.
-FADE_GAP = 0.05
+# Gap after each frame of a fade: at most 28 frames per second and lamp, the rate of the animations (ANIM_FRAME_GAP).
+FADE_GAP = 0.035
 # The most time a fade makes up for when it takes over from one that was cut. Fades of a held button follow each other
 # more closely than this; without a limit, taking over from a very slow fade would skip the start of the new one.
 FADE_CATCH_UP = 0.5
@@ -62,6 +62,11 @@ def _mix(start: int, end: int, progress: float) -> int:
     return round(start + (end - start) * progress)
 
 
+def _mix_brightness(start: int, end: int, progress: float) -> int:
+    """Steps of equal ratio look equal to the eye; equal differences would crawl at the top and leap at the bottom."""
+    return round(start * (end / start) ** progress)
+
+
 def _blend_mode(start: Mode | None, end: Mode | None, progress: float) -> Mode | None:
     if start is None or end is None or start == end:
         return end
@@ -76,7 +81,7 @@ def _blend_mode(start: Mode | None, end: Mode | None, progress: float) -> Mode |
 def blend(start: Look, end: Look, progress: float) -> Look:
     """The look at `progress` (0..1) of the way. An unknown start color cannot be faded from: the end color applies."""
     return Look(
-        Percent(_mix(start.brightness.value, end.brightness.value, progress)),
+        Percent(_mix_brightness(start.brightness.value, end.brightness.value, progress)),
         _blend_mode(start.mode, end.mode, progress),
     )
 

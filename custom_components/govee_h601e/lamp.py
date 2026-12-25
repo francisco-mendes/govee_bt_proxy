@@ -22,6 +22,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_time_interval
 
 from .const import (
+    FAST_LINK,
     HANDSHAKE_TIMEOUT,
     LATE_REPLY_WINDOW,
     MAX_UNANSWERED,
@@ -131,6 +132,7 @@ class Lamp:
         self.zone: ZoneState | None = None  # the lamp cannot report zones: this is the last value sent
         self.speed: SpeedLevel = SpeedLevel.MEDIUM
         self._client: Client | None = None
+        self._set_link_params: Callable[[int, int, int, int], Awaitable[None]] | None = None  # until used on this link
         self._closing = False
         self._reconnect: asyncio.Task[None] | None = None
         self._failures = 0  # failed attempts of the current outage; the backoff steps through RECONNECT_DELAYS
@@ -225,8 +227,29 @@ class Lamp:
         )
 
         self._client = client
+        # Home Assistant puts its own client in place of bleak's; bleak's, and that of older versions, has no such method.
+        self._set_link_params = getattr(client, "set_connection_params", None)
         self._unanswered = 0
         return client
+
+    @callback
+    def _request_fast_link(self) -> None:
+        """Ask once per link for a short connection interval: on a slow one, the steps of a fade arrive in clumps. This
+        waits for the first light command, because a lamp may ask for a slower interval of its own after connecting. The
+        proxy's answer can take seconds, so nothing waits for it, and a refusal only leaves the link as it was."""
+        set_params, self._set_link_params = self._set_link_params, None
+        if set_params is None:
+            return
+
+        async def request() -> None:
+            try:
+                await set_params(*FAST_LINK)
+            except TRANSPORT_ERRORS as exc:
+                _LOGGER.debug("%s: fast link refused: %r", self.address, exc)
+            else:
+                _LOGGER.debug("%s: fast link requested", self.address)
+
+        self.hub.hass.async_create_background_task(request(), f"govee_h601e fast link {self.address}")
 
     def _ble_device(self) -> BLEDevice | None:
         return bluetooth.async_ble_device_from_address(self.hub.hass, self.address, connectable=True)
@@ -545,6 +568,7 @@ class Lamp:
 
         async def run() -> None:
             try:
+                self._request_fast_link()
                 await self._command(lambda session: action(session, started))
             except Superseded:
                 pass

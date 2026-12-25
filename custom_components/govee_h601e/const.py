@@ -22,3 +22,5 @@ HANDSHAKE_TIMEOUT = 15.0
 LATE_REPLY_WINDOW = 2.0
 # Commands in a row that the lamp leaves unanswered before a link that still reports itself up is replaced.
 MAX_UNANSWERED = 3
+# Connection interval 8.75 to 11.25 ms (in units of 1.25 ms), no skipped intervals, link timeout 8 s (in units of 10 ms).
+FAST_LINK = (7, 9, 0, 800)
