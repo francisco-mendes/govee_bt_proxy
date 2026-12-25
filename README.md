@@ -3,9 +3,10 @@
 A Home Assistant integration that controls Govee H601E ceiling lights over Bluetooth, without the cloud. The lamps
 connect through a Bluetooth adapter of the Home Assistant machine or through ESPHome Bluetooth proxies.
 
-**Tested on real lamps:** an earlier version ran on four lamps through ESPHome proxies. On/off, brightness, dimming with
-a held button, and fades worked. **Not tested on real lamps:** the command code of 1.0.0-r1 (simulated lamps only), and,
-from Home Assistant, the Zone and Speed selects, effects, and reconnecting after a dropped connection.
+**This project is vibecoded:** AI agents wrote the code, tests and docs, directed by a human who tests on real lamps.
+
+1.0.0-r1 works on four real lamps through ESPHome proxies. The Zone and Speed selects, effects, and reconnecting after a
+dropped connection have no recorded test on real lamps of their own.
 
 ## Installation
 
